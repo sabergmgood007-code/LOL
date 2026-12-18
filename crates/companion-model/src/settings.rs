@@ -38,6 +38,9 @@ pub struct AutomationSettings {
     /// 匹配成功后自动接受对局。默认关闭：这是会替玩家做决定的操作，必须由用户显式打开。
     pub auto_accept: bool,
     /// 选人阶段自动预选 / 秒锁。
+    pub auto_ban: AutoBanSettings,
+    pub aram_bench: AramBenchSettings,
+    pub post_game: PostGameSettings,
     pub auto_pick: AutoPickSettings,
     pub auto_runes: bool,
     pub jungle_timer: bool,
@@ -56,6 +59,45 @@ pub struct AutoPickSettings {
     pub lock_delay_ms: u64,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PostGameSettings {
+    pub auto_honor: bool,
+    pub auto_play_again: bool,
+    pub auto_requeue: bool,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AutoBanSettings {
+    pub enabled: bool,
+    pub champion_ids: Vec<i64>,
+    pub ban_delay_ms: u64,
+}
+impl Default for AutoBanSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            champion_ids: vec![],
+            ban_delay_ms: 1000,
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AramBenchSettings {
+    pub enabled: bool,
+    pub wishlist_champion_ids: Vec<i64>,
+    pub grab_delay_ms: u64,
+}
+impl Default for AramBenchSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            wishlist_champion_ids: vec![],
+            grab_delay_ms: 300,
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,6 +125,8 @@ mod tests {
         let settings: AppSettings =
             serde_json::from_str(r#"{"automation":{"autoAccept":true}}"#).unwrap();
         assert!(settings.automation.auto_accept);
+        assert!(!settings.automation.auto_ban.enabled && !settings.automation.aram_bench.enabled);
+        assert_eq!(settings.automation.post_game, PostGameSettings::default());
         assert!(!settings.automation.auto_runes);
         assert!(!settings.automation.jungle_timer);
         assert!(!settings.automation.auto_send_flash_time);
@@ -117,6 +161,7 @@ mod tests {
                 auto_send_flash_time: true,
                 voice_broadcast: true,
                 live_assistant: true,
+                ..Default::default()
             },
             mascot: MascotSettings {
                 avatar_id: "ahri".into(),
@@ -128,7 +173,10 @@ mod tests {
             "automation": {
                 "autoAccept": true,
                 "autoPick": {"enabled": false, "championIds": [103, 64], "lockDelayMs": 500},
-                "autoRunes": true,
+                "autoBan":{"enabled":false,"championIds":[],"banDelayMs":1000},
+        "aramBench":{"enabled":false,"wishlistChampionIds":[],"grabDelayMs":300},
+        "postGame":{"autoHonor":false,"autoPlayAgain":false,"autoRequeue":false},
+        "autoRunes": true,
                 "jungleTimer": true,
                 "autoSendFlashTime": true,
                 "voiceBroadcast": true,

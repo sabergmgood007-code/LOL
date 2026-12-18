@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 pub const EVT_CLIENT_STATUS: &str = "client://status";
 pub const EVT_GAMEFLOW_PHASE: &str = "client://gameflow-phase";
 pub const EVT_SUMMONER: &str = "client://summoner";
+pub const EVT_CHAMP_SELECT: &str = "client:champ_select";
 pub const EVT_RANKED: &str = "client:ranked";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +33,7 @@ pub enum AppEvent {
     Phase(GameflowPhaseEvent),
     Summoner(CurrentSummoner),
     Ranked(RankedStats),
+    ChampSelect(Option<crate::ChampSelectSummary>),
 }
 
 impl AppEvent {
@@ -64,6 +66,7 @@ impl AppEvent {
             Self::ClientStatus(_) => EVT_CLIENT_STATUS,
             Self::Phase(_) => EVT_GAMEFLOW_PHASE,
             Self::Summoner(_) => EVT_SUMMONER,
+            Self::ChampSelect(_) => EVT_CHAMP_SELECT,
             Self::Ranked(_) => EVT_RANKED,
         }
     }
@@ -74,6 +77,7 @@ impl AppEvent {
             Self::ClientStatus(e) => serde_json::to_value(e),
             Self::Phase(e) => serde_json::to_value(e),
             Self::Summoner(s) => serde_json::to_value(s),
+            Self::ChampSelect(s) => serde_json::to_value(s),
             Self::Ranked(r) => serde_json::to_value(r),
         }
     }

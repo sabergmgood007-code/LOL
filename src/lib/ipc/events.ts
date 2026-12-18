@@ -1,5 +1,6 @@
 import { listen, type Event, type UnlistenFn } from '@tauri-apps/api/event'
 import type {
+  ChampSelectSummary,
   ClientStatusEvent,
   CurrentSummoner,
   GameflowPhaseEvent,
@@ -11,6 +12,7 @@ export const EVT_CLIENT_STATUS = 'client://status'
 export const EVT_GAMEFLOW_PHASE = 'client://gameflow-phase'
 export const EVT_SUMMONER = 'client://summoner'
 export const EVT_CLIENT_RANKED = 'client:ranked'
+export const EVT_CLIENT_CHAMP_SELECT = 'client:champ_select'
 
 export type EventHandler<T> = (payload: T) => void
 
@@ -24,4 +26,6 @@ export const clientEvents = {
   summoner: (handler: EventHandler<CurrentSummoner>) => subscribe(EVT_SUMMONER, handler),
   ranked: (handler: (ranked: RankedStats) => void) =>
     listen<RankedStats>(EVT_CLIENT_RANKED, (event) => handler(event.payload)),
+  champSelect: (handler: (summary: ChampSelectSummary | null) => void) =>
+    listen<ChampSelectSummary | null>(EVT_CLIENT_CHAMP_SELECT, (event) => handler(event.payload)),
 }

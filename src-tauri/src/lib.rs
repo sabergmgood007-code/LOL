@@ -28,6 +28,9 @@ pub fn run() {
         // 记住窗口的位置与大小
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .invoke_handler(tauri::generate_handler![
+            commands::client_apply_rune_page,
+            commands::client_swap_bench_champion,
+            commands::client_get_champ_select,
             commands::client_get_snapshot,
             commands::client_refresh,
             commands::client_get_match_history,

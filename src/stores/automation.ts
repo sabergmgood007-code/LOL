@@ -3,19 +3,42 @@ import { defineStore } from 'pinia'
 
 import { settingsCommands } from '@/lib/ipc/commands'
 import { toIpcError } from '@/lib/ipc/errors'
+import {
+  addPriorityId,
+  movePriorityId,
+  removePriorityId,
+  sanitizePriorityIds,
+} from '@/lib/priority'
 import { clampOpacity } from '@/lib/stats'
 import type {
   AppSettings,
+  AramBenchSettings,
+  AutoBanSettings,
   AutoPickSettings,
   AutomationSettings,
   MascotSettings,
+  PostGameSettings,
 } from '@/types/ipc'
 
 const DEFAULT_AUTO_PICK: AutoPickSettings = { enabled: false, championIds: [], lockDelayMs: 500 }
+const DEFAULT_AUTO_BAN: AutoBanSettings = { enabled: false, championIds: [], banDelayMs: 1000 }
+const DEFAULT_ARAM_BENCH: AramBenchSettings = {
+  enabled: false,
+  wishlistChampionIds: [],
+  grabDelayMs: 300,
+}
+const DEFAULT_POST_GAME: PostGameSettings = {
+  autoHonor: false,
+  autoPlayAgain: false,
+  autoRequeue: false,
+}
 
 const DEFAULT_AUTOMATION: AutomationSettings = {
   autoAccept: false,
   autoPick: DEFAULT_AUTO_PICK,
+  autoBan: DEFAULT_AUTO_BAN,
+  aramBench: DEFAULT_ARAM_BENCH,
+  postGame: DEFAULT_POST_GAME,
   autoRunes: false,
   jungleTimer: false,
   autoSendFlashTime: false,
@@ -29,6 +52,12 @@ const DEFAULT_MASCOT: MascotSettings = {
   uiOpacity: 100,
 }
 
+/** 延迟滑块取 0..10000 ms 的整数 */
+function normalizeDelay(value: unknown, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  return Math.min(10000, Math.max(0, Math.round(value)))
+}
+
 /**
  * 把 Rust 返回的设置补齐成完整结构：旧版本可能缺少新开关或 mascot 字段，
  * 缺失字段一律按默认值兜底，未知字段忽略。
@@ -40,24 +69,33 @@ function normalizeSettings(raw: unknown): AppSettings {
   }
   const automation = source.automation ?? {}
   const autoPick = (automation.autoPick ?? {}) as Partial<AutoPickSettings>
+  const autoBan = (automation.autoBan ?? {}) as Partial<AutoBanSettings>
+  const aramBench = (automation.aramBench ?? {}) as Partial<AramBenchSettings>
+  const postGame = (automation.postGame ?? {}) as Partial<PostGameSettings>
   const mascot = source.mascot ?? {}
-
-  const championIds = Array.isArray(autoPick.championIds)
-    ? autoPick.championIds.filter(
-        (id): id is number => typeof id === 'number' && Number.isFinite(id),
-      )
-    : []
 
   return {
     automation: {
       autoAccept: automation.autoAccept === true,
       autoPick: {
         enabled: autoPick.enabled === true,
-        championIds,
-        lockDelayMs:
-          typeof autoPick.lockDelayMs === 'number' && Number.isFinite(autoPick.lockDelayMs)
-            ? autoPick.lockDelayMs
-            : DEFAULT_AUTO_PICK.lockDelayMs,
+        championIds: sanitizePriorityIds(autoPick.championIds),
+        lockDelayMs: normalizeDelay(autoPick.lockDelayMs, DEFAULT_AUTO_PICK.lockDelayMs),
+      },
+      autoBan: {
+        enabled: autoBan.enabled === true,
+        championIds: sanitizePriorityIds(autoBan.championIds),
+        banDelayMs: normalizeDelay(autoBan.banDelayMs, DEFAULT_AUTO_BAN.banDelayMs),
+      },
+      aramBench: {
+        enabled: aramBench.enabled === true,
+        wishlistChampionIds: sanitizePriorityIds(aramBench.wishlistChampionIds),
+        grabDelayMs: normalizeDelay(aramBench.grabDelayMs, DEFAULT_ARAM_BENCH.grabDelayMs),
+      },
+      postGame: {
+        autoHonor: postGame.autoHonor === true,
+        autoPlayAgain: postGame.autoPlayAgain === true,
+        autoRequeue: postGame.autoRequeue === true,
       },
       autoRunes: automation.autoRunes === true,
       jungleTimer: automation.jungleTimer === true,
@@ -87,6 +125,9 @@ function applyOpacityToRoot(opacity: number) {
   document.documentElement.style.setProperty('--card-opacity', String(clampOpacity(opacity) / 100))
 }
 
+export type PriorityListTarget = 'autoPick' | 'autoBan' | 'aramBench'
+export type PriorityDirection = 'up' | 'down'
+
 /**
  * 统一设置（自动化 + 看板娘）。Rust 是唯一的持久化方（SQLite），这里只持有一份副本：
  * 修改时先乐观更新界面，再交给 Rust 落盘，失败则回滚。
@@ -110,6 +151,9 @@ export const useAutomationStore = defineStore('automation', () => {
   const mascot = computed<MascotSettings>(() => settings.value?.mascot ?? DEFAULT_MASCOT)
   const autoAccept = computed(() => automation.value.autoAccept)
   const autoPick = computed(() => automation.value.autoPick)
+  const autoBan = computed(() => automation.value.autoBan)
+  const aramBench = computed(() => automation.value.aramBench)
+  const postGame = computed(() => automation.value.postGame)
   const autoRunes = computed(() => automation.value.autoRunes)
   const jungleTimer = computed(() => automation.value.jungleTimer)
   const autoSendFlashTime = computed(() => automation.value.autoSendFlashTime)
@@ -152,7 +196,7 @@ export const useAutomationStore = defineStore('automation', () => {
     const previous = settings.value
     if (!previous) return
 
-    const next = mutator(previous)
+    const next = normalizeSettings(mutator(previous))
     settings.value = next
     applyOpacityToRoot(next.mascot.uiOpacity)
     const version = ++editVersion
@@ -179,58 +223,171 @@ export const useAutomationStore = defineStore('automation', () => {
 
   // —— 自动化开关 ——
 
+  function updateAutomation(patch: Partial<AutomationSettings>) {
+    return persist((s) => ({ ...s, automation: { ...s.automation, ...patch } }))
+  }
+
   function setAutoAccept(enabled: boolean) {
-    return persist((s) => ({ ...s, automation: { ...s.automation, autoAccept: enabled } }))
+    return updateAutomation({ autoAccept: enabled })
   }
 
   function setAutoRunes(enabled: boolean) {
-    return persist((s) => ({ ...s, automation: { ...s.automation, autoRunes: enabled } }))
+    return updateAutomation({ autoRunes: enabled })
   }
 
   function setJungleTimer(enabled: boolean) {
-    return persist((s) => ({ ...s, automation: { ...s.automation, jungleTimer: enabled } }))
+    return updateAutomation({ jungleTimer: enabled })
   }
 
   function setAutoSendFlashTime(enabled: boolean) {
-    return persist((s) => ({ ...s, automation: { ...s.automation, autoSendFlashTime: enabled } }))
+    return updateAutomation({ autoSendFlashTime: enabled })
   }
 
   function setVoiceBroadcast(enabled: boolean) {
-    return persist((s) => ({ ...s, automation: { ...s.automation, voiceBroadcast: enabled } }))
+    return updateAutomation({ voiceBroadcast: enabled })
   }
 
   function setLiveAssistant(enabled: boolean) {
-    return persist((s) => ({ ...s, automation: { ...s.automation, liveAssistant: enabled } }))
+    return updateAutomation({ liveAssistant: enabled })
+  }
+
+  // —— 结构化设置更新动作（patch 合并 + 字段清洗） ——
+
+  function setAutoPick(patch: Partial<AutoPickSettings>) {
+    return persist((s) => {
+      const current = s.automation.autoPick
+      return {
+        ...s,
+        automation: {
+          ...s.automation,
+          autoPick: {
+            enabled: patch.enabled ?? current.enabled,
+            championIds:
+              patch.championIds !== undefined
+                ? sanitizePriorityIds(patch.championIds)
+                : current.championIds,
+            lockDelayMs:
+              patch.lockDelayMs !== undefined
+                ? normalizeDelay(patch.lockDelayMs, current.lockDelayMs)
+                : current.lockDelayMs,
+          },
+        },
+      }
+    })
+  }
+
+  function setAutoBan(patch: Partial<AutoBanSettings>) {
+    return persist((s) => {
+      const current = s.automation.autoBan
+      return {
+        ...s,
+        automation: {
+          ...s.automation,
+          autoBan: {
+            enabled: patch.enabled ?? current.enabled,
+            championIds:
+              patch.championIds !== undefined
+                ? sanitizePriorityIds(patch.championIds)
+                : current.championIds,
+            banDelayMs:
+              patch.banDelayMs !== undefined
+                ? normalizeDelay(patch.banDelayMs, current.banDelayMs)
+                : current.banDelayMs,
+          },
+        },
+      }
+    })
+  }
+
+  function setAramBench(patch: Partial<AramBenchSettings>) {
+    return persist((s) => {
+      const current = s.automation.aramBench
+      return {
+        ...s,
+        automation: {
+          ...s.automation,
+          aramBench: {
+            enabled: patch.enabled ?? current.enabled,
+            wishlistChampionIds:
+              patch.wishlistChampionIds !== undefined
+                ? sanitizePriorityIds(patch.wishlistChampionIds)
+                : current.wishlistChampionIds,
+            grabDelayMs:
+              patch.grabDelayMs !== undefined
+                ? normalizeDelay(patch.grabDelayMs, current.grabDelayMs)
+                : current.grabDelayMs,
+          },
+        },
+      }
+    })
+  }
+
+  function setPostGame(patch: Partial<PostGameSettings>) {
+    return persist((s) => {
+      const current = s.automation.postGame
+      return {
+        ...s,
+        automation: {
+          ...s.automation,
+          postGame: {
+            autoHonor: patch.autoHonor ?? current.autoHonor,
+            autoPlayAgain: patch.autoPlayAgain ?? current.autoPlayAgain,
+            autoRequeue: patch.autoRequeue ?? current.autoRequeue,
+          },
+        },
+      }
+    })
   }
 
   function setAutoPickEnabled(enabled: boolean) {
-    return persist((s) => ({
-      ...s,
-      automation: { ...s.automation, autoPick: { ...s.automation.autoPick, enabled } },
-    }))
+    return setAutoPick({ enabled })
   }
 
   function setAutoPickChampionIds(ids: number[]) {
-    return persist((s) => ({
-      ...s,
-      automation: {
-        ...s.automation,
-        autoPick: { ...s.automation.autoPick, championIds: [...ids] },
-      },
-    }))
+    return setAutoPick({ championIds: ids })
   }
 
   function toggleAutoPickChampion(championId: number) {
-    return persist((s) => {
-      const current = s.automation.autoPick.championIds
-      const nextIds = current.includes(championId)
-        ? current.filter((id) => id !== championId)
-        : [...current, championId]
-      return {
-        ...s,
-        automation: { ...s.automation, autoPick: { ...s.automation.autoPick, championIds: nextIds } },
-      }
-    })
+    const current = settings.value?.automation.autoPick.championIds ?? []
+    const nextIds = current.includes(championId)
+      ? removePriorityId(current, championId)
+      : addPriorityId(current, championId)
+    return setAutoPick({ championIds: nextIds })
+  }
+
+  // —— 任意英雄优先队列（自动选人 / 自动禁用 / 大乱斗心愿单） ——
+
+  function currentList(target: PriorityListTarget): number[] {
+    const current = settings.value?.automation
+    if (!current) return []
+    if (target === 'autoPick') return current.autoPick.championIds
+    if (target === 'autoBan') return current.autoBan.championIds
+    return current.aramBench.wishlistChampionIds
+  }
+
+  function persistPriorityList(target: PriorityListTarget, nextIds: number[]) {
+    if (target === 'autoPick') return setAutoPick({ championIds: nextIds })
+    if (target === 'autoBan') return setAutoBan({ championIds: nextIds })
+    return setAramBench({ wishlistChampionIds: nextIds })
+  }
+
+  /** 把英雄加入指定优先队列末尾（去重） */
+  function addPriority(target: PriorityListTarget, championId: number) {
+    return persistPriorityList(target, addPriorityId(currentList(target), championId))
+  }
+
+  /** 从指定优先队列移除英雄 */
+  function removePriority(target: PriorityListTarget, championId: number) {
+    return persistPriorityList(target, removePriorityId(currentList(target), championId))
+  }
+
+  /** 上移 / 下移指定优先队列里的英雄 */
+  function movePriority(
+    target: PriorityListTarget,
+    championId: number,
+    direction: PriorityDirection,
+  ) {
+    return persistPriorityList(target, movePriorityId(currentList(target), championId, direction))
   }
 
   // —— 看板娘个性化 ——
@@ -257,6 +414,9 @@ export const useAutomationStore = defineStore('automation', () => {
     mascot,
     autoAccept,
     autoPick,
+    autoBan,
+    aramBench,
+    postGame,
     autoRunes,
     jungleTimer,
     autoSendFlashTime,
@@ -270,9 +430,16 @@ export const useAutomationStore = defineStore('automation', () => {
     setAutoSendFlashTime,
     setVoiceBroadcast,
     setLiveAssistant,
+    setAutoPick,
+    setAutoBan,
+    setAramBench,
+    setPostGame,
     setAutoPickEnabled,
     setAutoPickChampionIds,
     toggleAutoPickChampion,
+    addPriority,
+    removePriority,
+    movePriority,
     updateMascot,
   }
 })

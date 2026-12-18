@@ -10,6 +10,4 @@ description = "自动化状态机：按游戏阶段触发接受对局、选英�
 async-trait = { workspace = true }
 companion-model = { workspace = true }
 tracing = { workspace = true }
-
-[dev-dependencies]
 tokio = { workspace = true }

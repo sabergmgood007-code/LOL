@@ -25,6 +25,15 @@ pub struct LcuEvent {
 }
 
 impl LcuEvent {
+    pub fn champ_select_session(&self) -> Option<Option<companion_model::ChampSelectSession>> {
+        if self.uri != paths::CHAMP_SELECT_SESSION {
+            return None;
+        }
+        if self.event_type == "Delete" {
+            return Some(None);
+        }
+        serde_json::from_value(self.data.clone()?).ok().map(Some)
+    }
     /// 这是"游戏阶段变化"事件时，返回新阶段。
     pub fn gameflow_phase(&self) -> Option<GameflowPhase> {
         if self.uri != paths::GAMEFLOW_PHASE {

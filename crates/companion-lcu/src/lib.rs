@@ -12,6 +12,7 @@
 pub mod events;
 pub mod gameflow;
 mod history;
+mod perks;
 pub mod ws;
 
 use std::sync::Arc;
@@ -344,6 +345,28 @@ impl LcuActions for SharedLcu {
     async fn pick_champion(&self, champion_id: i64) -> Result<()> {
         self.client()?.pick_champion(champion_id).await
     }
+    async fn complete_champ_select_action(
+        &self,
+        action_id: i64,
+        champion_id: i64,
+        completed: bool,
+    ) -> Result<()> {
+        self.client()?
+            .complete_champ_select_action(action_id, champion_id, completed)
+            .await
+    }
+    async fn swap_bench_champion(&self, champion_id: i64) -> Result<()> {
+        self.client()?.swap_bench_champion(champion_id).await
+    }
+    async fn honor_first_eligible(&self) -> Result<bool> {
+        self.client()?.honor_first_eligible().await
+    }
+    async fn play_again(&self) -> Result<()> {
+        self.client()?.play_again().await
+    }
+    async fn start_matchmaking(&self) -> Result<()> {
+        self.client()?.start_matchmaking().await
+    }
 }
 
 #[async_trait]
@@ -356,10 +379,83 @@ impl LcuActions for LcuClient {
         LcuClient::champ_select_session(self).await
     }
 
-    async fn pick_champion(&self, _champion_id: i64) -> Result<()> {
-        // TODO(lcu): 需要先读 champ-select session 拿到自己的 cellId 与 action 列表，再 PATCH 对应的 action
-        Err(Error::NotImplemented("自动选人"))
+    async fn pick_champion(&self, champion_id: i64) -> Result<()> {
+        let session = self.champ_select_session().await?;
+        let action = session
+            .active_action("pick")
+            .ok_or_else(|| Error::LcuRequest("尚未轮到本人选人".into()))?;
+        self.complete_champ_select_action(action.id, champion_id, true)
+            .await
     }
+    async fn complete_champ_select_action(
+        &self,
+        action_id: i64,
+        champion_id: i64,
+        completed: bool,
+    ) -> Result<()> {
+        self.send_with_json(
+            Method::PATCH,
+            &format!("{}/actions/{action_id}", paths::CHAMP_SELECT_SESSION),
+            &serde_json::json!({"championId":champion_id,"completed":completed}),
+        )
+        .await
+        .map(|_| ())
+    }
+    async fn swap_bench_champion(&self, champion_id: i64) -> Result<()> {
+        if champion_id <= 0 {
+            return Err(Error::Parse("无效英雄 ID".into()));
+        }
+        self.send(
+            Method::POST,
+            &format!("{}/bench/swap/{champion_id}", paths::CHAMP_SELECT_SESSION),
+            None,
+        )
+        .await
+        .map(|_| ())
+    }
+    async fn honor_first_eligible(&self) -> Result<bool> {
+        let ballot: serde_json::Value = self.get_json("/lol-honor-v2/v1/ballot").await?;
+        let Some(body) = honor_payload(&ballot) else {
+            return Ok(false);
+        };
+        self.post_json("/lol-honor-v2/v1/honor-player", &body)
+            .await?;
+        Ok(true)
+    }
+    async fn play_again(&self) -> Result<()> {
+        self.send(Method::POST, "/lol-lobby/v2/play-again", None)
+            .await
+            .map(|_| ())
+    }
+    async fn start_matchmaking(&self) -> Result<()> {
+        self.send(Method::POST, "/lol-lobby/v2/matchmaking/search", None)
+            .await
+            .map(|_| ())
+    }
+}
+fn honor_payload(ballot: &serde_json::Value) -> Option<serde_json::Value> {
+    let game = ballot.get("gameId").filter(|v| !v.is_null())?;
+    for key in ["eligibleAllies", "eligiblePlayers"] {
+        for player in ballot[key].as_array().into_iter().flatten() {
+            if player["isAlly"] == false
+                || player["isEligible"] == false
+                || player["isEnemy"] == true
+            {
+                continue;
+            }
+            let mut body = serde_json::json!({"gameId":game,"honorCategory":"HEART"});
+            if let Some(id) = player["summonerId"].as_u64().filter(|n| *n > 0) {
+                body["summonerId"] = id.into();
+            }
+            if let Some(id) = player["puuid"].as_str().filter(|s| !s.is_empty()) {
+                body["puuid"] = id.into();
+            }
+            if body.get("summonerId").is_some() || body.get("puuid").is_some() {
+                return Some(body);
+            }
+        }
+    }
+    None
 }
 
 fn truncate(text: &str, max_chars: usize) -> String {
@@ -373,6 +469,21 @@ fn truncate(text: &str, max_chars: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn honor_skips_enemies_and_supports_both_ids() {
+        use serde_json::json;
+        assert_eq!(
+            super::honor_payload(&json!({"gameId":9,"eligibleAllies":[]})),
+            None
+        );
+        let ballot = json!({"gameId":9,"eligiblePlayers":[{"isEnemy":true,"summonerId":1},{"summonerId":2}]});
+        assert_eq!(
+            super::honor_payload(&ballot),
+            Some(json!({"gameId":9,"honorCategory":"HEART","summonerId":2}))
+        );
+        let ballot = json!({"gameId":9,"eligibleAllies":[{"puuid":"ally"}]});
+        assert_eq!(super::honor_payload(&ballot).unwrap()["puuid"], "ally");
+    }
     use super::*;
 
     #[test]

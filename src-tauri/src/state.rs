@@ -117,6 +117,13 @@ impl AppState {
         }
     }
 
+    pub fn champ_select(&self) -> Option<companion_model::ChampSelectSummary> {
+        self.cache
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .champ_select
+            .clone()
+    }
     pub fn snapshot(&self) -> ClientSnapshot {
         self.cache
             .read()
@@ -152,6 +159,10 @@ impl AppState {
     /// 落盘后同步更新内存里的两份副本：设置界面读的那份、自动化引擎读的那份。
     pub fn save_settings(&self, mut settings: AppSettings) -> Result<AppSettings> {
         settings.mascot.ui_opacity = settings.mascot.ui_opacity.clamp(70, 100);
+        let a = &mut settings.automation;
+        a.auto_pick.lock_delay_ms = a.auto_pick.lock_delay_ms.min(15000);
+        a.auto_ban.ban_delay_ms = a.auto_ban.ban_delay_ms.min(15000);
+        a.aram_bench.grab_delay_ms = a.aram_bench.grab_delay_ms.min(15000);
         self.storage.save_settings(&settings)?;
         self.engine.update_settings(settings.automation.clone());
         *self.settings.write().unwrap_or_else(|p| p.into_inner()) = settings.clone();

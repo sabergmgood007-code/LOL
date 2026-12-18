@@ -7,6 +7,7 @@ import { clientEvents } from '@/lib/ipc/events'
 import { toIpcError } from '@/lib/ipc/errors'
 import { isInGame, mascotLine, mascotMood, phaseLabel, stageOf } from '@/lib/phase'
 import type {
+  ChampSelectSummary,
   ClientSnapshot,
   ClientStatus,
   CurrentSummoner,
@@ -32,6 +33,8 @@ export const useClientStore = defineStore('client', () => {
   const phase = shallowRef<GameflowPhase | null>(null)
   const summoner = shallowRef<CurrentSummoner | null>(null)
   const ranked = shallowRef<RankedStats | null>(null)
+  /** 选人阶段摘要（含大乱斗备战席）；非选人或断线时为 null */
+  const champSelect = shallowRef<ChampSelectSummary | null>(null)
   /** 最近一次启动订阅或刷新失败的提示；为空表示一切正常 */
   const error = shallowRef<string | null>(null)
 
@@ -41,8 +44,12 @@ export const useClientStore = defineStore('client', () => {
   const phaseText = computed(() => phaseLabel(phase.value))
   const mood = computed(() => mascotMood(status.value, phase.value))
   const mascotText = computed(() => mascotLine(status.value, phase.value))
-  const soloRank = computed(() => ranked.value?.queueMap.find((q) => q.queueType === SOLO_DUO) ?? null)
-  const flexRank = computed(() => ranked.value?.queueMap.find((q) => q.queueType === FLEX_SR) ?? null)
+  const soloRank = computed(
+    () => ranked.value?.queueMap.find((q) => q.queueType === SOLO_DUO) ?? null,
+  )
+  const flexRank = computed(
+    () => ranked.value?.queueMap.find((q) => q.queueType === FLEX_SR) ?? null,
+  )
   /** 主展示段位：优先单双排；单双排未定级但灵活排位有段位时回退灵活排位 */
   const primaryRank = computed<RankedQueue | null>(() => {
     if (isPlaced(soloRank.value)) return soloRank.value
@@ -58,11 +65,13 @@ export const useClientStore = defineStore('client', () => {
   })
   /** 当前主展示段位是否来自灵活排位回退（单双排未定级） */
   const primaryRankIsFlexFallback = computed(
-    () => !!primaryRank.value && primaryRank.value.queueType === FLEX_SR && !isPlaced(soloRank.value),
+    () =>
+      !!primaryRank.value && primaryRank.value.queueType === FLEX_SR && !isPlaced(soloRank.value),
   )
 
   let unlisten: UnlistenFn[] = []
   let started = false
+  let champSelectRequest = 0
 
   function applySnapshot(snapshot: ClientSnapshot) {
     status.value = snapshot.status
@@ -70,6 +79,30 @@ export const useClientStore = defineStore('client', () => {
     phase.value = snapshot.phase
     summoner.value = snapshot.summoner
     ranked.value = snapshot.ranked
+  }
+
+  /**
+   * 主动读取一次选人摘要：仅在已连接且正处于 ChampSelect 时拉取，其他阶段直接清空。
+   * 失败时静默清空，不影响主连接状态提示。
+   */
+  async function syncChampSelect() {
+    if (status.value !== 'connected' || phase.value !== 'ChampSelect') {
+      champSelect.value = null
+      return
+    }
+    const token = ++champSelectRequest
+    try {
+      const summary = await clientCommands.champSelect()
+      // 期间阶段/连接已变化或又有更新请求：丢弃过期结果
+      if (token !== champSelectRequest) return
+      if (status.value === 'connected' && phase.value === 'ChampSelect') {
+        champSelect.value = summary
+      } else {
+        champSelect.value = null
+      }
+    } catch {
+      if (token === champSelectRequest) champSelect.value = null
+    }
   }
 
   /** 订阅实时事件并拉取初始快照。由根组件在挂载时调用，重复调用不会重复订阅。 */
@@ -89,10 +122,24 @@ export const useClientStore = defineStore('client', () => {
             phase.value = null
             summoner.value = null
             ranked.value = null
+            champSelectRequest += 1
+            champSelect.value = null
+          }
+          if (event.status !== 'connected') {
+            champSelectRequest += 1
+            champSelect.value = null
+          } else if (phase.value === 'ChampSelect') {
+            void syncChampSelect()
           }
         }),
         clientEvents.phase((event) => {
           phase.value = event.phase
+          if (event.phase === 'ChampSelect') {
+            void syncChampSelect()
+          } else {
+            champSelectRequest += 1
+            champSelect.value = null
+          }
           // 段位现在由 client:ranked 事件实时推送；回到大厅时仍补一次完整快照兜底
           if (event.phase === 'Lobby') void refresh()
         }),
@@ -102,8 +149,16 @@ export const useClientStore = defineStore('client', () => {
         clientEvents.ranked((next) => {
           ranked.value = next
         }),
+        clientEvents.champSelect((next) => {
+          champSelect.value = next
+        }),
       ])
       applySnapshot(await clientCommands.snapshot())
+      if (status.value === 'connected' && phase.value === 'ChampSelect') {
+        void syncChampSelect()
+      } else {
+        champSelect.value = null
+      }
     } catch (cause) {
       error.value = toIpcError(cause).message
     }
@@ -113,6 +168,12 @@ export const useClientStore = defineStore('client', () => {
   async function refresh() {
     try {
       applySnapshot(await clientCommands.refresh())
+      if (status.value === 'connected' && phase.value === 'ChampSelect') {
+        await syncChampSelect()
+      } else {
+        champSelectRequest += 1
+        champSelect.value = null
+      }
       error.value = null
     } catch (cause) {
       error.value = toIpcError(cause).message
@@ -132,6 +193,7 @@ export const useClientStore = defineStore('client', () => {
     phase,
     summoner,
     ranked,
+    champSelect,
     error,
     // 派生状态
     isConnected,

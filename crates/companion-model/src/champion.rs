@@ -19,6 +19,7 @@ pub struct ChampionRecord {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ChampSelectPlayer {
+    pub champion_pick_intent: Option<i64>,
     pub cell_id: i64,
     pub team: Option<i32>,
     pub puuid: Option<String>,
@@ -50,6 +51,10 @@ pub struct ChampSelectTimer {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ChampSelectSession {
+    pub actions: Vec<Vec<ChampSelectAction>>,
+    pub bench_enabled: bool,
+    pub bench_champions: Vec<BenchChampion>,
+    pub bans: ChampSelectBans,
     pub local_player_cell_id: Option<i64>,
     pub my_team: Vec<ChampSelectPlayer>,
     /// 注意：对方队伍通常只在前排可见信息时才有内容。
@@ -64,6 +69,64 @@ impl ChampSelectSession {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ChampSelectSummary {
+    pub local_champion_id: i64,
+    pub local_champion_locked: bool,
+    pub assigned_position: Option<String>,
+    pub bench_enabled: bool,
+    pub bench_champion_ids: Vec<i64>,
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ChampSelectAction {
+    pub id: i64,
+    pub actor_cell_id: i64,
+    pub champion_id: i64,
+    #[serde(rename = "type")]
+    pub action_type: String,
+    pub completed: bool,
+    pub is_in_progress: bool,
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BenchChampion {
+    pub champion_id: i64,
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ChampSelectBans {
+    pub my_team_bans: Vec<i64>,
+    pub their_team_bans: Vec<i64>,
+}
+impl ChampSelectSession {
+    pub fn active_action(&self, kind: &str) -> Option<&ChampSelectAction> {
+        let cell = self.local_player_cell_id?;
+        self.actions.iter().flatten().find(|a| {
+            a.actor_cell_id == cell && a.action_type == kind && a.is_in_progress && !a.completed
+        })
+    }
+    pub fn summary(&self) -> ChampSelectSummary {
+        let me = self.local_player();
+        let id = me
+            .and_then(ChampSelectPlayer::picked_champion_id)
+            .unwrap_or_default();
+        ChampSelectSummary {
+            local_champion_id: id,
+            local_champion_locked: id > 0
+                && (self.bench_enabled
+                    || self.actions.iter().flatten().any(|a| {
+                        Some(a.actor_cell_id) == self.local_player_cell_id
+                            && a.action_type == "pick"
+                            && a.completed
+                    })),
+            assigned_position: me.and_then(|m| m.assigned_position.clone()),
+            bench_enabled: self.bench_enabled,
+            bench_champion_ids: self.bench_champions.iter().map(|b| b.champion_id).collect(),
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

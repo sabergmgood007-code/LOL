@@ -15,6 +15,28 @@ use companion_model::{
 use tauri::State;
 
 use crate::state::AppState;
+use companion_automation::LcuActions;
+use companion_model::{AppliedRunePage, ChampSelectSummary, RunePageInput};
+#[tauri::command]
+pub async fn client_apply_rune_page(
+    state: State<'_, Arc<AppState>>,
+    page: RunePageInput,
+) -> Result<AppliedRunePage> {
+    state.current_lcu()?.apply_rune_page(&page).await
+}
+#[tauri::command]
+pub async fn client_get_champ_select(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<ChampSelectSummary>> {
+    Ok(state.champ_select())
+}
+#[tauri::command]
+pub async fn client_swap_bench_champion(
+    state: State<'_, Arc<AppState>>,
+    champion_id: i64,
+) -> Result<()> {
+    state.current_lcu()?.swap_bench_champion(champion_id).await
+}
 
 #[tauri::command]
 pub async fn notes_list(state: State<'_, Arc<AppState>>) -> Result<Vec<PlayerNote>> {

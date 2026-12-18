@@ -14,6 +14,8 @@ pub mod error;
 pub mod events;
 pub mod history;
 pub mod notes;
+pub mod perks;
+pub use perks::{AppliedRunePage, RunePageInput};
 pub mod phase;
 pub mod settings;
 pub mod summoner;
@@ -23,14 +25,17 @@ pub use analysis::{
     ScoutingSnapshot, TagKind, TeamAnalysis,
 };
 pub use assets::{AssetVersion, asset_kind};
-pub use champion::{ChampSelectPlayer, ChampSelectSession, ChampSelectTimer, ChampionRecord};
+pub use champion::{
+    BenchChampion, ChampSelectAction, ChampSelectBans, ChampSelectPlayer, ChampSelectSession,
+    ChampSelectSummary, ChampSelectTimer, ChampionRecord,
+};
 pub use client::{
     AuthToken, CLIENT_PROCESS_NAME, ClientSnapshot, ClientState, ClientStatus, ConnParams,
 };
 pub use error::{Error, Result};
 pub use events::{
-    AppEvent, ClientStatusEvent, EVT_CLIENT_STATUS, EVT_GAMEFLOW_PHASE, EVT_RANKED, EVT_SUMMONER,
-    GameflowPhaseEvent,
+    AppEvent, ClientStatusEvent, EVT_CHAMP_SELECT, EVT_CLIENT_STATUS, EVT_GAMEFLOW_PHASE,
+    EVT_RANKED, EVT_SUMMONER, GameflowPhaseEvent,
 };
 pub use history::{
     MatchDetail, MatchParticipantDetail, MatchSummary, MatchTeamDetail, SummonerProfile,
@@ -38,7 +43,8 @@ pub use history::{
 pub use notes::PlayerNote;
 pub use phase::GameflowPhase;
 pub use settings::{
-    AppSettings, AutoPickSettings, AutomationSettings, MascotSettings, SETTINGS_KEY,
+    AppSettings, AramBenchSettings, AutoBanSettings, AutoPickSettings, AutomationSettings,
+    MascotSettings, PostGameSettings, SETTINGS_KEY,
 };
 pub use summoner::{CurrentSummoner, RankedQueue, RankedStats, Tier, queue_type};
 

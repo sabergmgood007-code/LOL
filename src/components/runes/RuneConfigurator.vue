@@ -10,15 +10,25 @@ import {
   itemIconUrl,
   spellIconUrl,
 } from '@/lib/assets'
+import { CHAMPIONS, championById, championByAlias } from '@/lib/champions'
 import { FALLBACK_CHAMPIONS, itemName, spellName } from '@/lib/demo'
+import { clientCommands } from '@/lib/ipc/commands'
+import { toIpcError } from '@/lib/ipc/errors'
 import {
+  DEFAULT_SHARDS,
   RUNE_BUILDS,
+  STAT_SHARD_ROWS,
+  STAT_SHARD_ROW_LABELS,
+  buildRunePageInput,
   getRuneBuild,
   type RuneBuildId,
   type RuneOption,
+  type RuneShardSelection,
 } from '@/lib/runes'
 import { useAssetsStore } from '@/stores/assets'
-import type { ChampionRecord } from '@/types/ipc'
+import { useAutomationStore } from '@/stores/automation'
+import { useClientStore } from '@/stores/client'
+import type { ChampionRecord, RunePageInput } from '@/types/ipc'
 
 const championAlias = defineModel<string>('championAlias', { default: 'Ahri' })
 
@@ -30,8 +40,14 @@ const {
   championVersion,
 } = storeToRefs(assetsStore)
 
+const clientStore = useClientStore()
+const { champSelect, isConnected } = storeToRefs(clientStore)
+const automationStore = useAutomationStore()
+const { autoRunes } = storeToRefs(automationStore)
+
 onMounted(() => {
   void assetsStore.loadChampions()
+  void automationStore.ensureLoaded()
 })
 
 const DEFAULT_CHAMPION: ChampionRecord = FALLBACK_CHAMPIONS[0] ?? {
@@ -40,15 +56,17 @@ const DEFAULT_CHAMPION: ChampionRecord = FALLBACK_CHAMPIONS[0] ?? {
   name: '阿狸',
 }
 
-const championOptions = computed<ChampionRecord[]>(() =>
-  champions.value.length > 0 ? champions.value : FALLBACK_CHAMPIONS,
+/** 后端英雄表就绪时用真实表，否则退回内置英雄静态表（完整 173 位） */
+const searchableChampions = computed<ChampionRecord[]>(() =>
+  champions.value.length > 0 ? champions.value : [...CHAMPIONS],
 )
 
 const selectedChampion = computed<ChampionRecord>(() => {
   const target = championAlias.value.trim().toLowerCase()
   return (
-    championOptions.value.find((item) => item.alias.toLowerCase() === target) ??
-    championOptions.value.find((item) => item.alias === DEFAULT_CHAMPION.alias) ??
+    searchableChampions.value.find((item) => item.alias.toLowerCase() === target) ??
+    championByAlias(target) ??
+    searchableChampions.value.find((item) => item.alias === DEFAULT_CHAMPION.alias) ??
     DEFAULT_CHAMPION
   )
 })
@@ -62,10 +80,9 @@ const searchInput = ref<HTMLInputElement | null>(null)
 
 const filteredChampions = computed<ChampionRecord[]>(() => {
   const query = championQuery.value.trim().toLowerCase()
-  if (!query) return championOptions.value
-  return championOptions.value.filter(
-    (item) =>
-      item.name.toLowerCase().includes(query) || item.alias.toLowerCase().includes(query),
+  if (!query) return searchableChampions.value
+  return searchableChampions.value.filter(
+    (item) => item.name.toLowerCase().includes(query) || item.alias.toLowerCase().includes(query),
   )
 })
 
@@ -106,13 +123,17 @@ const build = computed(() => getRuneBuild(buildId.value))
 
 const selectedKeystone = ref('')
 const selectedPrimaryRows = ref<string[]>([])
-const selectedSecondaryRows = ref<string[]>([])
+/** 副系 3 排，每排可为空；Riot 规则为 3 排中选 2 排 */
+const selectedSecondaryRows = ref<Array<string | null>>([])
+const selectedShards = ref<RuneShardSelection>([...DEFAULT_SHARDS] as [number, number, number])
 
 function resetRuneSelections() {
   const current = build.value
   selectedKeystone.value = current.primary.keystones[0]?.id ?? ''
   selectedPrimaryRows.value = current.primary.rows.map((row) => row[0]?.id ?? '')
-  selectedSecondaryRows.value = current.secondary.rows.map((row) => row[0]?.id ?? '')
+  selectedSecondaryRows.value = current.secondary.rows.map((row, index) =>
+    index < 2 ? (row[0]?.id ?? null) : null,
+  )
 }
 
 watch(buildId, resetRuneSelections, { immediate: true })
@@ -123,10 +144,41 @@ function selectPrimaryRow(rowIndex: number, optionId: string) {
   selectedPrimaryRows.value = next
 }
 
+const secondaryPickedCount = computed(
+  () => selectedSecondaryRows.value.filter((optionId) => Boolean(optionId)).length,
+)
+
+function isSecondaryRowLocked(rowIndex: number): boolean {
+  return secondaryPickedCount.value >= 2 && !selectedSecondaryRows.value[rowIndex]
+}
+
 function selectSecondaryRow(rowIndex: number, optionId: string) {
   const next = [...selectedSecondaryRows.value]
-  next[rowIndex] = optionId
+  if (next[rowIndex] === optionId) {
+    // 再次点击已选符文：取消该排，方便换成另外一排
+    next[rowIndex] = null
+  } else if (next[rowIndex]) {
+    next[rowIndex] = optionId
+  } else if (secondaryPickedCount.value < 2) {
+    next[rowIndex] = optionId
+  } else {
+    return
+  }
   selectedSecondaryRows.value = next
+}
+
+function selectShard(rowIndex: number, shardId: number) {
+  const next: [number, number, number] = [
+    selectedShards.value[0],
+    selectedShards.value[1],
+    selectedShards.value[2],
+  ]
+  next[rowIndex] = shardId
+  selectedShards.value = next
+}
+
+function shardRowLabel(rowIndex: number): string {
+  return STAT_SHARD_ROW_LABELS[rowIndex] ?? ''
 }
 
 function optionName(options: readonly RuneOption[], id: string | undefined): string {
@@ -142,29 +194,141 @@ const primaryPickedText = computed(() =>
   ].join(' · '),
 )
 
-const secondaryPickedText = computed(() =>
-  build.value.secondary.rows
-    .map((row, index) => optionName(row, selectedSecondaryRows.value[index]))
-    .join(' · '),
+const secondaryPickedText = computed(() => {
+  const picked = build.value.secondary.rows
+    .map((row, index) => {
+      const id = selectedSecondaryRows.value[index]
+      return id ? optionName(row, id) : null
+    })
+    .filter((name): name is string => name !== null)
+  return picked.length > 0 ? picked.join(' · ') : '尚未选择'
+})
+
+// —— 选人英雄自动联动 ——
+
+const localChampSelectChampion = computed<ChampionRecord | null>(() => {
+  const championId = champSelect.value?.localChampionId ?? 0
+  if (!championId) return null
+  return (
+    champions.value.find((champion) => champion.id === championId) ??
+    championById(championId) ??
+    null
+  )
+})
+
+const champSelectBanner = computed(() => {
+  const summary = champSelect.value
+  const champion = localChampSelectChampion.value
+  if (!summary || !champion) return null
+  return {
+    champion,
+    locked: summary.localChampionLocked,
+    stateText: summary.localChampionLocked ? '已锁定' : '预选',
+    position: summary.assignedPosition,
+  }
+})
+
+// 每局选人只自动切换一次本局英雄；选人结束（localChampionId 归零）后重新允许
+const autoSwitchedChampionId = ref<number | null>(null)
+
+watch(
+  [() => champSelect.value?.localChampionId ?? 0, autoRunes],
+  ([championId, enabled]) => {
+    if (!championId) {
+      autoSwitchedChampionId.value = null
+      return
+    }
+    if (!enabled || autoSwitchedChampionId.value === championId) return
+    const champion =
+      champions.value.find((item) => item.id === championId) ?? championById(championId)
+    if (!champion) return
+    autoSwitchedChampionId.value = championId
+    championAlias.value = champion.alias
+  },
+  { immediate: true },
 )
 
-// —— 一键应用（诚实提示：尚未接入 LCU 写入接口） ——
+// —— 真实一键写入 LCU 符文页 ——
 
-const applyNotice = ref<string | null>(null)
-let noticeTimer: ReturnType<typeof setTimeout> | null = null
+type ApplyFeedback = { type: 'success' | 'error'; message: string }
 
-function applyRunes() {
-  applyNotice.value = `已暂存「${selectedChampion.value.name} · ${build.value.label}」方案：当前版本尚未接入 LCU 符文写入接口，不会改动游戏内符文。`
-  if (noticeTimer) clearTimeout(noticeTimer)
-  noticeTimer = setTimeout(() => {
-    applyNotice.value = null
-    noticeTimer = null
-  }, 5000)
+const applying = ref(false)
+const applyFeedback = ref<ApplyFeedback | null>(null)
+let feedbackTimer: ReturnType<typeof setTimeout> | null = null
+
+function showFeedback(type: ApplyFeedback['type'], message: string) {
+  applyFeedback.value = { type, message }
+  if (feedbackTimer) clearTimeout(feedbackTimer)
+  feedbackTimer = null
+  // 成功反馈自动消失；错误保留到下一次操作，方便用户看清原因
+  if (type === 'success') {
+    feedbackTimer = setTimeout(() => {
+      applyFeedback.value = null
+      feedbackTimer = null
+    }, 10000)
+  }
+}
+
+async function applyRunes(targetChampion?: ChampionRecord) {
+  if (applying.value) return
+  if (targetChampion) championAlias.value = targetChampion.alias
+  const champion = targetChampion ?? selectedChampion.value
+
+  if (!isConnected.value) {
+    showFeedback(
+      'error',
+      '尚未连接到游戏客户端，无法写入符文页。请先启动并登录 League 客户端后再试。',
+    )
+    return
+  }
+  if (selectedSecondaryRows.value.filter(Boolean).length !== 2) {
+    showFeedback('error', '副系符文需要从 3 排中选择 2 排不同的符文后再应用。')
+    return
+  }
+
+  let page: RunePageInput
+  try {
+    page = buildRunePageInput(
+      champion.name,
+      build.value,
+      { keystone: selectedKeystone.value, rows: selectedPrimaryRows.value },
+      selectedSecondaryRows.value,
+      selectedShards.value,
+    )
+  } catch (cause) {
+    showFeedback(
+      'error',
+      `符文方案无效，无法写入：${cause instanceof Error ? cause.message : String(cause)}`,
+    )
+    return
+  }
+
+  applying.value = true
+  applyFeedback.value = null
+  try {
+    const applied = await clientCommands.applyRunePage(page)
+    const replaceText =
+      applied.replacedPageId !== null ? `已替换旧符文页 #${applied.replacedPageId}` : '已新建符文页'
+    showFeedback(
+      'success',
+      `已写入游戏：符文页「${applied.name}」${replaceText}，共 ${applied.selectedPerkIds.length} 个 Riot 符文 / 属性碎片。`,
+    )
+  } catch (cause) {
+    showFeedback('error', `写入符文失败：${toIpcError(cause).message}`)
+  } finally {
+    applying.value = false
+  }
+}
+
+function switchAndApplyLocalChampion() {
+  const champion = localChampSelectChampion.value
+  if (!champion) return
+  void applyRunes(champion)
 }
 
 onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', onDocumentPointerDown)
-  if (noticeTimer) clearTimeout(noticeTimer)
+  if (feedbackTimer) clearTimeout(feedbackTimer)
 })
 </script>
 
@@ -173,10 +337,49 @@ onBeforeUnmount(() => {
     <header class="rune-config-head">
       <div>
         <h2 class="rune-config-title">符文 / 装备一键配置</h2>
-        <p class="rune-config-sub">示例方案 · 符文仅供预览，当前版本不会写入游戏</p>
+        <p class="rune-config-sub">真实 Riot 符文物件 · 9 个合法 Perk ID，一键写入客户端符文页</p>
       </div>
       <span v-if="usingFallback" class="rune-fallback">内置英雄兜底</span>
     </header>
+
+    <!-- 选人阶段联动横幅 -->
+    <div v-if="champSelectBanner" class="champ-select-banner" role="status">
+      <div class="banner-main">
+        <img
+          class="banner-avatar"
+          :src="championSquareUrl(champSelectBanner.champion.alias)"
+          :alt="champSelectBanner.champion.name"
+          width="38"
+          height="38"
+          @error="handleImageError($event)"
+        />
+        <div class="banner-text">
+          <p class="banner-title">
+            检测到正在选人：{{ champSelectBanner.champion.name }}
+            <span class="banner-state" :class="{ 'is-locked': champSelectBanner.locked }">
+              {{ champSelectBanner.stateText }}
+            </span>
+          </p>
+          <p class="banner-sub">
+            {{ champSelectBanner.position ? `分路 ${champSelectBanner.position} · ` : ''
+            }}{{
+              autoRunes
+                ? '已开启自动符文：将自动切换到本局英雄'
+                : '点击右侧按钮切换英雄并立即写入符文'
+            }}
+          </p>
+        </div>
+      </div>
+      <button
+        type="button"
+        class="banner-btn"
+        :disabled="applying"
+        @click="switchAndApplyLocalChampion"
+      >
+        <AppIcon name="sparkles" :size="14" />
+        <span>一键切到此英雄并应用符文</span>
+      </button>
+    </div>
 
     <!-- 英雄选择 -->
     <div class="champion-field">
@@ -266,7 +469,9 @@ onBeforeUnmount(() => {
       <section class="rune-branch" :data-path="build.primary.path.id">
         <header class="rune-branch-head">
           <span class="rune-path-name">{{ build.primary.path.name }}</span>
-          <span class="rune-keystone-name">{{ optionName(build.primary.keystones, selectedKeystone) }}</span>
+          <span class="rune-keystone-name">{{
+            optionName(build.primary.keystones, selectedKeystone)
+          }}</span>
         </header>
         <div class="rune-tree rune-tree-primary">
           <div
@@ -281,7 +486,7 @@ onBeforeUnmount(() => {
               class="rune-node is-keystone"
               :class="{ 'is-active': selectedKeystone === keystone.id }"
               :aria-pressed="selectedKeystone === keystone.id"
-              :title="keystone.name"
+              :title="`${keystone.name} · Riot #${keystone.riotId}`"
               :aria-label="keystone.name"
               @click="selectedKeystone = keystone.id"
             >
@@ -303,7 +508,7 @@ onBeforeUnmount(() => {
                 class="rune-node"
                 :class="{ 'is-active': selectedPrimaryRows[rowIndex] === option.id }"
                 :aria-pressed="selectedPrimaryRows[rowIndex] === option.id"
-                :title="option.name"
+                :title="`${option.name} · Riot #${option.riotId}`"
                 :aria-label="option.name"
                 @click="selectPrimaryRow(rowIndex, option.id)"
               >
@@ -318,7 +523,7 @@ onBeforeUnmount(() => {
       <section class="rune-branch" :data-path="build.secondary.path.id">
         <header class="rune-branch-head">
           <span class="rune-path-name">{{ build.secondary.path.name }}</span>
-          <span class="rune-keystone-name">副系</span>
+          <span class="rune-keystone-name">副系 · 3 选 2（{{ secondaryPickedCount }}/2）</span>
         </header>
         <div class="rune-tree rune-tree-secondary">
           <div class="rune-rows">
@@ -326,8 +531,9 @@ onBeforeUnmount(() => {
               v-for="(row, rowIndex) in build.secondary.rows"
               :key="rowIndex"
               class="rune-row"
+              :class="{ 'is-locked': isSecondaryRowLocked(rowIndex) }"
               role="group"
-              :aria-label="`${build.secondary.path.name}第 ${rowIndex + 1} 层`"
+              :aria-label="`${build.secondary.path.name}第 ${rowIndex + 1} 排`"
             >
               <button
                 v-for="option in row"
@@ -336,7 +542,10 @@ onBeforeUnmount(() => {
                 class="rune-node is-small"
                 :class="{ 'is-active': selectedSecondaryRows[rowIndex] === option.id }"
                 :aria-pressed="selectedSecondaryRows[rowIndex] === option.id"
-                :title="option.name"
+                :disabled="isSecondaryRowLocked(rowIndex)"
+                :title="`${option.name} · Riot #${option.riotId}${
+                  selectedSecondaryRows[rowIndex] === option.id ? '（点击取消该排）' : ''
+                }`"
                 :aria-label="option.name"
                 @click="selectSecondaryRow(rowIndex, option.id)"
               >
@@ -345,8 +554,44 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </div>
-        <p class="rune-picked">已选：{{ secondaryPickedText }}</p>
+        <p class="rune-picked">
+          已选：{{ secondaryPickedText }}（从 3 排中任选 2 排，点击已选符文可取消该排）
+        </p>
       </section>
+    </div>
+
+    <!-- 3 排属性碎片 -->
+    <div class="shard-panel" aria-label="属性碎片">
+      <header class="shard-head">
+        <span class="shard-title">属性碎片</span>
+        <span class="shard-sub">3 排各选 1 个 · 真实 Riot Stat Shard ID</span>
+      </header>
+      <div class="shard-rows">
+        <div
+          v-for="(row, rowIndex) in STAT_SHARD_ROWS"
+          :key="rowIndex"
+          class="shard-row"
+          role="group"
+          :aria-label="`${shardRowLabel(rowIndex)}属性碎片`"
+        >
+          <span class="shard-row-label">{{ shardRowLabel(rowIndex) }}</span>
+          <div class="shard-options">
+            <button
+              v-for="shard in row"
+              :key="`${rowIndex}-${shard.id}`"
+              type="button"
+              class="shard-option"
+              :class="{ 'is-active': selectedShards[rowIndex] === shard.id }"
+              :aria-pressed="selectedShards[rowIndex] === shard.id"
+              :aria-label="`${shardRowLabel(rowIndex)}：${shard.name}`"
+              :title="`${shard.name} · Riot #${shard.id}`"
+              @click="selectShard(rowIndex, shard.id)"
+            >
+              {{ shard.name }}
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
 
     <!-- 召唤师技能 + 技能加点 -->
@@ -354,12 +599,7 @@ onBeforeUnmount(() => {
       <div class="loadout-block">
         <h3 class="loadout-title">召唤师技能</h3>
         <div class="spell-pair">
-          <span
-            v-for="key in build.spells"
-            :key="key"
-            class="spell-chip"
-            :title="spellName(key)"
-          >
+          <span v-for="key in build.spells" :key="key" class="spell-chip" :title="spellName(key)">
             <img
               :src="spellIconUrl(key)"
               :alt="spellName(key)"
@@ -398,12 +638,7 @@ onBeforeUnmount(() => {
     <div class="items-preview">
       <h3 class="loadout-title">推荐出装</h3>
       <ul class="items-row">
-        <li
-          v-for="itemId in build.items"
-          :key="itemId"
-          class="item-slot"
-          :title="itemName(itemId)"
-        >
+        <li v-for="itemId in build.items" :key="itemId" class="item-slot" :title="itemName(itemId)">
           <img
             :src="itemIconUrl(itemId, championVersion)"
             :data-fallback="itemIconFallbackUrl(itemId)"
@@ -418,15 +653,34 @@ onBeforeUnmount(() => {
       <p class="items-note">{{ build.itemNote }}</p>
     </div>
 
-    <button type="button" class="apply-button" @click="applyRunes">
-      <AppIcon name="sparkles" :size="17" />
-      <span>一键应用到游戏</span>
+    <button
+      type="button"
+      class="apply-button"
+      :disabled="applying"
+      :aria-busy="applying"
+      @click="applyRunes()"
+    >
+      <AppIcon
+        :name="applying ? 'refresh' : 'sparkles'"
+        :size="17"
+        :class="{ 'is-spinning': applying }"
+      />
+      <span>{{ applying ? '正在写入游戏符文页…' : '一键应用到游戏' }}</span>
     </button>
 
+    <p v-if="!isConnected" class="apply-conn-hint">
+      当前未连接到游戏客户端，点击应用会提示连接失败；请先启动并登录 League 客户端。
+    </p>
+
     <Transition name="toast">
-      <p v-if="applyNotice" class="rune-toast" role="status">
-        <AppIcon name="info" :size="15" />
-        <span>{{ applyNotice }}</span>
+      <p
+        v-if="applyFeedback"
+        class="rune-toast"
+        :class="applyFeedback.type === 'success' ? 'is-success' : 'is-error'"
+        :role="applyFeedback.type === 'success' ? 'status' : 'alert'"
+      >
+        <AppIcon :name="applyFeedback.type === 'success' ? 'check' : 'alert'" :size="15" />
+        <span>{{ applyFeedback.message }}</span>
       </p>
     </Transition>
   </section>
@@ -467,6 +721,197 @@ onBeforeUnmount(() => {
   background-color: color-mix(in srgb, var(--warn) 10%, transparent);
   font-size: 11px;
   color: var(--warn);
+}
+
+/* —— 选人阶段联动横幅 —— */
+
+.champ-select-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 46%, transparent);
+  background-color: color-mix(in srgb, var(--accent) 11%, var(--surface-strong));
+  box-shadow: 0 8px 18px -16px var(--accent-strong);
+}
+
+.banner-main {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.banner-avatar {
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 2px solid var(--accent);
+  background-color: var(--surface-strong);
+  object-fit: cover;
+}
+
+.banner-text {
+  min-width: 0;
+}
+
+.banner-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.banner-state {
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--warn) 42%, transparent);
+  background-color: color-mix(in srgb, var(--warn) 14%, transparent);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.65;
+  color: var(--warn);
+}
+
+.banner-state.is-locked {
+  border-color: color-mix(in srgb, var(--success) 42%, transparent);
+  background-color: color-mix(in srgb, var(--success) 14%, transparent);
+  color: var(--success);
+}
+
+.banner-sub {
+  margin: 2px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.banner-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 7px 11px;
+  border: 0;
+  border-radius: 9px;
+  background-color: var(--accent-strong);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--on-accent);
+  cursor: pointer;
+  transition:
+    filter 120ms ease,
+    transform 120ms ease;
+}
+
+.banner-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.banner-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.banner-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* —— 属性碎片 —— */
+
+.shard-panel {
+  margin-top: 12px;
+  padding: 11px 12px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background-color: color-mix(in srgb, var(--bg) 55%, transparent);
+}
+
+.shard-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 8px;
+  margin-bottom: 8px;
+}
+
+.shard-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.shard-sub {
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.shard-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.shard-row {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.shard-row-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.shard-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.shard-option {
+  padding: 5px 4px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background-color: var(--surface-strong);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease,
+    color 150ms ease;
+}
+
+.shard-option:hover {
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
+  color: var(--ink);
+}
+
+.shard-option.is-active {
+  border-color: var(--accent);
+  background-color: color-mix(in srgb, var(--accent) 14%, var(--surface-strong));
+  color: var(--accent-ink);
+  font-weight: 600;
 }
 
 /* —— 英雄选择 —— */
@@ -775,6 +1220,16 @@ onBeforeUnmount(() => {
   transform: translateY(-50%);
 }
 
+.rune-row.is-locked .rune-node {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.rune-row.is-locked .rune-node:hover {
+  border-color: var(--line);
+  color: var(--muted);
+}
+
 .rune-node {
   position: relative;
   z-index: 1;
@@ -992,6 +1447,28 @@ onBeforeUnmount(() => {
   transform: translateY(1px);
 }
 
+.apply-button:disabled {
+  opacity: 0.68;
+  cursor: progress;
+}
+
+.apply-button .is-spinning {
+  animation: apply-spin 900ms linear infinite;
+}
+
+@keyframes apply-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.apply-conn-hint {
+  margin: 8px 2px 0;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
 .rune-toast {
   display: flex;
   align-items: flex-start;
@@ -1010,6 +1487,26 @@ onBeforeUnmount(() => {
   flex: none;
   margin-top: 2px;
   color: var(--info);
+}
+
+.rune-toast.is-success {
+  border-color: color-mix(in srgb, var(--success) 40%, transparent);
+  background-color: color-mix(in srgb, var(--success) 12%, transparent);
+  color: var(--success);
+}
+
+.rune-toast.is-success > svg {
+  color: var(--success);
+}
+
+.rune-toast.is-error {
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+  background-color: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger);
+}
+
+.rune-toast.is-error > svg {
+  color: var(--danger);
 }
 
 .toast-enter-active,

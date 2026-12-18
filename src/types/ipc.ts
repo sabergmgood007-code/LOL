@@ -21,7 +21,8 @@ export type GameflowPhase =
   | (string & {})
 
 /** LCU 里各种 id 字段时而是数字、时而是字符串，Rust 侧原样透传 */
-export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue }
+export type JsonValue =
+  string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue }
 
 export interface CurrentSummoner {
   puuid: string | null
@@ -75,14 +76,61 @@ export interface AutoPickSettings {
   lockDelayMs: number
 }
 
+export interface AutoBanSettings {
+  enabled: boolean
+  championIds: number[]
+  banDelayMs: number
+}
+
+export interface AramBenchSettings {
+  enabled: boolean
+  wishlistChampionIds: number[]
+  grabDelayMs: number
+}
+
+export interface PostGameSettings {
+  autoHonor: boolean
+  autoPlayAgain: boolean
+  autoRequeue: boolean
+}
+
 export interface AutomationSettings {
   autoAccept: boolean
   autoPick: AutoPickSettings
+  autoBan: AutoBanSettings
+  aramBench: AramBenchSettings
+  postGame: PostGameSettings
   autoRunes: boolean
   jungleTimer: boolean
   autoSendFlashTime: boolean
   voiceBroadcast: boolean
   liveAssistant: boolean
+}
+
+/** 写入 LCU 的符文页输入（9 个真实 Riot Perk ID：6 符文 + 3 属性碎片） */
+export interface RunePageInput {
+  name: string
+  primaryStyleId: number
+  subStyleId: number
+  /** 6 符文 + 3 属性碎片（共 9 个真实 Riot Perk ID） */
+  selectedPerkIds: number[]
+}
+
+export interface AppliedRunePage {
+  id: number
+  name: string
+  primaryStyleId: number
+  subStyleId: number
+  selectedPerkIds: number[]
+  replacedPageId: number | null
+}
+
+export interface ChampSelectSummary {
+  localChampionId: number
+  localChampionLocked: boolean
+  assignedPosition: string | null
+  benchEnabled: boolean
+  benchChampionIds: number[]
 }
 
 export interface MascotSettings {

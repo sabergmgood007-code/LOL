@@ -98,7 +98,7 @@ const buildStages = [
     <PageHeader
       eyebrow="符文配置"
       title="符文配置"
-      description="选择英雄并切换流派，点击符文节点即可自由调整；当前版本仅暂存方案，不会写入游戏。"
+      description="选择英雄并切换流派，可自由调整符文与 3 排属性碎片；一键写入游戏客户端符文页，进入选人时自动联动本局英雄。"
     />
 
     <div class="runes-grid">

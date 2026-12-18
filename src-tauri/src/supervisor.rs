@@ -80,6 +80,9 @@ async fn run(state: Arc<AppState>, mut client: watch::Receiver<ClientState>) {
         let reason = event_loop(&state, &mut client, connection, &mut last_phase).await;
 
         state.set_lcu(None);
+        last_phase = None;
+        state.engine.on_phase_change(&GameflowPhase::None).await;
+        state.emit(AppEvent::ChampSelect(None));
         state.emit(AppEvent::client_status(
             ClientStatus::Disconnected,
             Some(params.port),
@@ -202,6 +205,15 @@ async fn event_loop(
     }
 }
 
+fn publish_session(state: &AppState, session: Option<companion_model::ChampSelectSession>) {
+    state.emit(AppEvent::ChampSelect(session.as_ref().map(|s| s.summary())));
+    if let Some(session) = session {
+        let engine = state.engine.clone();
+        tokio::spawn(async move { engine.on_champ_select_session(&session).await });
+    } else {
+        state.engine.clear_session();
+    }
+}
 async fn handle_event(
     state: &Arc<AppState>,
     lcu: &Arc<LcuClient>,
@@ -210,6 +222,10 @@ async fn handle_event(
 ) {
     if let Some(phase) = event.gameflow_phase() {
         publish_phase(state, lcu, phase, last_phase).await;
+    } else if let Some(session) = event.champ_select_session() {
+        if *last_phase == Some(GameflowPhase::ChampSelect) {
+            publish_session(state, session)
+        }
     } else if let Some(ready_state) = event.ready_check_state() {
         // 自动化动作用后台任务跑：一次慢请求不能卡住事件循环
         let engine = state.engine.clone();
@@ -252,6 +268,14 @@ async fn publish_phase(
         request_ranked(state, lcu);
     }
 
-    let engine = state.engine.clone();
-    tokio::spawn(async move { engine.on_phase_change(&phase).await });
+    // 阶段转换按到达顺序处理，确保再来一局成功后才消费排队标记。
+    state.engine.on_phase_change(&phase).await;
+    if previous == Some(GameflowPhase::ChampSelect) {
+        publish_session(state, None)
+    }
+    if phase == GameflowPhase::ChampSelect
+        && let Ok(session) = lcu.champ_select_session().await
+    {
+        publish_session(state, Some(session))
+    }
 }

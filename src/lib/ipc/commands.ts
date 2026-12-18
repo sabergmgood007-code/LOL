@@ -1,13 +1,16 @@
 import { invoke } from '@tauri-apps/api/core'
 import type {
   AppSettings,
+  AppliedRunePage,
   AssetVersion,
   ChampionRecord,
+  ChampSelectSummary,
   ClientSnapshot,
   LiveSnapshot,
   MatchDetail,
   MatchSummary,
   PlayerNote,
+  RunePageInput,
   ScoutingSnapshot,
   SummonerProfile,
   SyncReport,
@@ -28,6 +31,11 @@ export const clientCommands = {
   matchDetail: (gameId: number) => invoke<MatchDetail>('client_get_match_detail', { gameId }),
   sendChampSelectMessage: (message: string) =>
     invoke<void>('client_send_champ_select_message', { message }),
+  applyRunePage: (page: RunePageInput) =>
+    invoke<AppliedRunePage>('client_apply_rune_page', { page }),
+  champSelect: () => invoke<ChampSelectSummary | null>('client_get_champ_select'),
+  swapBenchChampion: (championId: number) =>
+    invoke<void>('client_swap_bench_champion', { championId }),
 }
 
 export const settingsCommands = {

@@ -13,6 +13,7 @@ pub struct Snapshot {
     pub phase: Option<GameflowPhase>,
     pub summoner: Option<CurrentSummoner>,
     pub ranked: Option<RankedStats>,
+    pub champ_select: Option<companion_model::ChampSelectSummary>,
 }
 
 impl Default for Snapshot {
@@ -23,6 +24,7 @@ impl Default for Snapshot {
             phase: None,
             summoner: None,
             ranked: None,
+            champ_select: None,
         }
     }
 }
@@ -31,12 +33,19 @@ impl Snapshot {
     /// 返回是否应推送。前端收到 Lobby 会调用 client_refresh，重复推送会触发循环刷新。
     pub fn apply(&mut self, event: &AppEvent) -> bool {
         match event {
+            AppEvent::ChampSelect(summary) => {
+                if &self.champ_select == summary {
+                    return false;
+                }
+                self.champ_select = summary.clone();
+            }
             AppEvent::ClientStatus(e) => {
                 self.status = e.status;
                 self.port = e.port;
                 // 新的一次连接可能登录的是另一个账号：旧数据不能留到新连接里
                 if e.status == ClientStatus::Connecting {
                     self.phase = None;
+                    self.champ_select = None;
                     self.summoner = None;
                     self.ranked = None;
                 }
@@ -75,6 +84,20 @@ impl Snapshot {
 mod tests {
     use super::*;
     use companion_model::{RankedQueue, Tier};
+
+    #[test]
+    fn champ_select_updates_and_clears_once() {
+        let mut snapshot = Snapshot::default();
+        let event = AppEvent::ChampSelect(Some(Default::default()));
+        assert_eq!(event.name(), "client:champ_select");
+        assert_eq!(event.payload().unwrap()["localChampionId"], 0);
+        assert!(snapshot.apply(&event));
+        assert!(!snapshot.apply(&event));
+        let clear = AppEvent::ChampSelect(None);
+        assert!(clear.payload().unwrap().is_null());
+        assert!(snapshot.apply(&clear));
+        assert!(!snapshot.apply(&clear));
+    }
 
     #[test]
     fn refresh_does_not_echo_lobby_but_reentry_and_reconnect_do() {
