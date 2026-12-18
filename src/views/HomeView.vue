@@ -14,6 +14,8 @@ import {
   itemIconUrl,
   profileIconFallbackUrl,
   profileIconUrl,
+  rankEmblemFallbackUrl,
+  rankEmblemUrl,
 } from '@/lib/assets'
 import { CURRENT_SUMMONER_DISPLAY, itemName } from '@/lib/demo'
 import { STAGES, rankLabel, summonerDisplayName } from '@/lib/phase'
@@ -117,31 +119,54 @@ const levelText = computed(() => {
 
 const rank = computed(() => {
   if (!isConnected.value) {
-    return { title: '未连接客户端', sub: '连接后显示段位', tier: 'unranked' }
+    return { title: '未连接客户端', sub: '连接后显示段位', tier: 'unranked', emblem: '', fallback: '' }
   }
   const queue = primaryRank.value
   const label = rankLabel(queue)
   if (!queue || !label) {
-    return { title: '本赛季未定级', sub: '完成定级赛后显示段位', tier: 'unranked' }
+    return { title: '本赛季未定级', sub: '完成定级赛后显示段位', tier: 'unranked', emblem: '', fallback: '' }
   }
   const [title] = label.split(' · ')
   const queueText = primaryRankLabel.value ? `${primaryRankLabel.value} · ` : ''
+  const tier = queue.tier.toLowerCase()
   return {
     title: title ?? label,
-    sub: `${queueText}${queue.leaguePoints} 胜点 · ${queue.wins} 胜 ${queue.losses} 负`,
-    tier: queue.tier.toLowerCase(),
+    sub: `${queueText}${queue.leaguePoints} LP`,
+    tier,
+    emblem: rankEmblemUrl(tier),
+    fallback: rankEmblemFallbackUrl(tier),
   }
 })
+
+const rankEmblemFailed = ref(false)
+watch(
+  () => rank.value.tier,
+  () => {
+    rankEmblemFailed.value = false
+  },
+)
+
+function handleRankEmblemError(event: Event) {
+  const target = event.target
+  if (!(target instanceof HTMLImageElement)) return
+  const current = target.getAttribute('src') ?? ''
+  const fallback = target.dataset.fallback
+  if (fallback && fallback !== current) {
+    target.dataset.fallback = ''
+    target.src = fallback
+    return
+  }
+  rankEmblemFailed.value = true
+}
 
 const winRate = computed(() => {
   if (!isConnected.value) return { value: '--', sub: '未连接客户端' }
   const queue = primaryRank.value
   if (!queue) return { value: '--', sub: '暂无排位记录' }
   const rate = winRatePercent(queue.wins, queue.losses)
-  const queueText = primaryRankLabel.value ? `${primaryRankLabel.value} · ` : ''
   return {
     value: formatPercent(rate),
-    sub: rate === null ? '暂无排位记录' : `${queueText}${queue.wins} 胜 ${queue.losses} 负`,
+    sub: rate === null ? '暂无排位记录' : `${queue.wins}胜 ${queue.losses}负`,
   }
 })
 
@@ -221,7 +246,17 @@ function handleLiveAssistant(enabled: boolean) {
           </div>
 
           <div class="hero-info-item">
-            <span class="rank-crest" :data-tier="rank.tier" aria-hidden="true">
+            <img
+              v-if="rank.emblem && !rankEmblemFailed"
+              class="rank-emblem"
+              :src="rank.emblem"
+              :data-fallback="rank.fallback"
+              :alt="rank.title"
+              width="44"
+              height="44"
+              @error="handleRankEmblemError"
+            />
+            <span v-else class="rank-crest" :data-tier="rank.tier" aria-hidden="true">
               <AppIcon name="shield" :size="20" />
             </span>
             <div class="hero-info-text">
@@ -698,10 +733,20 @@ function handleLiveAssistant(enabled: boolean) {
 }
 
 .hero-info-label {
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 1.4;
   color: var(--muted);
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rank-emblem {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  object-fit: contain;
+  filter: drop-shadow(0 4px 8px rgb(var(--shadow-rgb) / 0.2));
 }
 
 .hero-avatar {

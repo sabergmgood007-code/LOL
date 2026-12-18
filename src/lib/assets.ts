@@ -3,6 +3,34 @@ import type { CurrentSummoner } from '@/types/ipc'
 
 const DDRAGON_CDN = 'https://ddragon.leagueoflegends.com/cdn'
 const TENCENT_IMAGE_CDN = 'https://game.gtimg.cn/images/lol/act/img'
+const CDRAGON_BASE = 'https://raw.communitydragon.org/latest/plugins'
+
+const VALID_RANK_TIERS = new Set([
+  'iron',
+  'bronze',
+  'silver',
+  'gold',
+  'platinum',
+  'emerald',
+  'diamond',
+  'master',
+  'grandmaster',
+  'challenger',
+])
+
+/** 官方带翼段位徽章（CommunityDragon），未定级或未知段位返回空串 */
+export function rankEmblemUrl(tier: string): string {
+  const key = tier.trim().toLowerCase()
+  if (!VALID_RANK_TIERS.has(key)) return ''
+  return `${CDRAGON_BASE}/rcp-fe-lol-shared-components/global/default/${key}.png`
+}
+
+/** 官方迷你段位徽章 SVG 二级回退地址 */
+export function rankEmblemFallbackUrl(tier: string): string {
+  const key = tier.trim().toLowerCase()
+  if (!VALID_RANK_TIERS.has(key)) return ''
+  return `${CDRAGON_BASE}/rcp-fe-lol-static-assets/global/default/images/ranked-mini-crests/${key}.svg`
+}
 
 /** 后端资源版本尚未就绪（或浏览器预览）时使用的 Data Dragon 兜底版本 */
 export const DEFAULT_DDRAGON_VERSION = '16.24.1'
