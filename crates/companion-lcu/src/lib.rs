@@ -20,8 +20,8 @@ use async_trait::async_trait;
 use base64::Engine;
 use companion_automation::LcuActions;
 use companion_model::{
-    ChampSelectSession, ConnParams, CurrentSummoner, Error, GameflowPhase, MatchSummary,
-    RankedStats, Result,
+    ChampSelectSession, ConnParams, CurrentSummoner, Error, GameflowPhase, MatchDetail,
+    MatchSummary, RankedStats, Result,
 };
 use reqwest::{Client, Method, header};
 use serde::{Serialize, de::DeserializeOwned};
@@ -38,6 +38,12 @@ pub mod paths {
     pub const CURRENT_SUMMONER: &str = "/lol-summoner/v1/current-summoner";
     pub const CURRENT_RANKED_STATS: &str = "/lol-ranked/v1/current-ranked-stats";
     pub const MATCH_HISTORY: &str = "/lol-match-history/v1/products/lol/current-summoner/matches";
+    pub const MATCH_DETAIL: &str = "/lol-match-history/v1/games";
+    pub const MATCHES_BY_PUUID: &str = "/lol-match-history/v1/products/lol";
+    pub const SUMMONER_BY_PUUID: &str = "/lol-summoner/v2/summoners/puuid";
+    pub const ALIAS: &str = "/lol-summoner/v1/alias/lookup";
+    pub const SUMMONERS: &str = "/lol-summoner/v1/summoners";
+    pub const RANKED_BY_PUUID: &str = "/lol-ranked/v1/ranked-stats";
     pub const CHAMP_SELECT_SESSION: &str = "/lol-champ-select/v1/session";
     pub const READY_CHECK: &str = "/lol-matchmaking/v1/ready-check";
     pub const READY_CHECK_ACCEPT: &str = "/lol-matchmaking/v1/ready-check/accept";
@@ -57,7 +63,134 @@ pub struct LcuClient {
     auth_header: String,
 }
 
+fn checked_puuid(value: &str) -> Result<&str> {
+    let id = value.trim();
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    {
+        return Err(Error::Parse("无效的 PUUID".into()));
+    }
+    Ok(id)
+}
+
+#[derive(Debug, PartialEq)]
+enum Lookup<'a> {
+    Puuid(&'a str),
+    Alias {
+        path: String,
+        name: &'a str,
+        tag: &'a str,
+    },
+    Name(String),
+}
+
+fn lookup_route(query: &str) -> Result<Lookup<'_>> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Err(Error::Parse("召唤师名称不能为空".into()));
+    }
+    // 仅提取编码后的查询串，实际请求始终使用当前 LCU 的回环地址。
+    let encoded = |params: &[(&str, &str)]| {
+        let url = reqwest::Url::parse_with_params("https://127.0.0.1/", params)
+            .expect("fixed loopback URL");
+        url.query().unwrap_or_default().to_owned()
+    };
+    if let Some((name, tag)) = query.rsplit_once('#') {
+        let (name, tag) = (name.trim(), tag.trim());
+        if name.is_empty() || tag.is_empty() {
+            return Err(Error::Parse("请输入完整的游戏名#标签".into()));
+        }
+        let params = encoded(&[("gameName", name), ("tagLine", tag)]);
+        return Ok(Lookup::Alias {
+            path: format!("{}?{params}", paths::ALIAS),
+            name,
+            tag,
+        });
+    }
+    if query.len() == 36
+        && query.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+    {
+        return Ok(Lookup::Puuid(query));
+    }
+    Ok(Lookup::Name(format!(
+        "{}?{}",
+        paths::SUMMONERS,
+        encoded(&[("name", query)])
+    )))
+}
+
 impl LcuClient {
+    pub async fn summoner_by_puuid(&self, puuid: &str) -> Result<CurrentSummoner> {
+        self.get_json(&format!(
+            "{}/{}",
+            paths::SUMMONER_BY_PUUID,
+            checked_puuid(puuid)?
+        ))
+        .await
+    }
+
+    pub async fn lookup_summoner(&self, query: &str) -> Result<CurrentSummoner> {
+        match lookup_route(query)? {
+            Lookup::Puuid(id) => self.summoner_by_puuid(id).await,
+            Lookup::Name(path) => self.get_json(&path).await,
+            Lookup::Alias { path, name, tag } => {
+                #[derive(serde::Deserialize)]
+                struct Alias {
+                    puuid: String,
+                }
+                let alias: Alias = self.get_json(&path).await?;
+                let id = checked_puuid(&alias.puuid)?;
+                match self.summoner_by_puuid(id).await {
+                    Ok(profile) => Ok(profile),
+                    Err(_) => {
+                        tracing::warn!("summoner profile unavailable, using verified alias");
+                        Ok(CurrentSummoner {
+                            puuid: Some(id.into()),
+                            game_name: Some(name.into()),
+                            tag_line: Some(tag.into()),
+                            ..Default::default()
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    pub async fn ranked_stats_by_puuid(&self, puuid: &str) -> Result<RankedStats> {
+        self.get_json(&format!(
+            "{}/{}",
+            paths::RANKED_BY_PUUID,
+            checked_puuid(puuid)?
+        ))
+        .await
+    }
+
+    pub async fn matches_by_puuid(
+        &self,
+        puuid: &str,
+        beg_index: u32,
+        end_index: u32,
+    ) -> Result<Vec<MatchSummary>> {
+        let path = format!(
+            "{}/{}/matches?begIndex={beg_index}&endIndex={end_index}",
+            paths::MATCHES_BY_PUUID,
+            checked_puuid(puuid)?
+        );
+        Ok(self.get_json::<history::History>(&path).await?.summaries())
+    }
+
+    pub async fn match_detail(&self, game_id: i64) -> Result<MatchDetail> {
+        let path = format!("{}/{game_id}", paths::MATCH_DETAIL);
+        Ok(self.get_json::<history::Game>(&path).await?.detail())
+    }
     pub fn new(params: &ConnParams, http: Client) -> Self {
         Self {
             http,
@@ -240,6 +373,29 @@ fn truncate(text: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lookup_routes_encode_names_and_reject_unsafe_paths() {
+        let uuid = "12345678-1234-1234-1234-123456789abc";
+        assert_eq!(lookup_route(uuid).unwrap(), Lookup::Puuid(uuid));
+        let Lookup::Alias { path, .. } = lookup_route(" 阿 &+#狸 # 国/服? ").unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            path,
+            "/lol-summoner/v1/alias/lookup?gameName=%E9%98%BF+%26%2B%23%E7%8B%B8&tagLine=%E5%9B%BD%2F%E6%9C%8D%3F"
+        );
+        assert_eq!(
+            lookup_route(" A&B ").unwrap(),
+            Lookup::Name("/lol-summoner/v1/summoners?name=A%26B".into())
+        );
+        for invalid in [" ", "#abc", "abc#"] {
+            assert!(lookup_route(invalid).is_err());
+        }
+        for invalid in ["", "..", "a/b", "a?b", "a#b", "%2f"] {
+            assert!(checked_puuid(invalid).is_err());
+        }
+    }
 
     #[test]
     fn error_body_is_truncated_by_characters_not_bytes() {

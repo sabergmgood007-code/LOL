@@ -175,6 +175,71 @@ export interface MatchSummary {
   items: number[]
   perkPrimaryStyle: number
   perkSubStyle: number
+  champLevel?: number
+  teamId?: number
+  gameEndedInEarlySurrender?: boolean
+}
+
+export interface MatchTeamDetail {
+  teamId: number
+  win: boolean
+  kills: number
+  deaths: number
+  assists: number
+  goldEarned: number
+  totalDamageToChampions: number
+  towerKills: number
+  dragonKills: number
+  baronKills: number
+  inhibitorKills: number
+}
+
+export interface MatchParticipantDetail {
+  participantId: number
+  teamId: number
+  puuid: string | null
+  gameName: string | null
+  tagLine: string | null
+  summonerName: string | null
+  profileIconId: number
+  championId: number
+  champLevel: number
+  spell1Id: number
+  spell2Id: number
+  win: boolean
+  kills: number
+  deaths: number
+  assists: number
+  cs: number
+  goldEarned: number
+  damageDealtToChampions: number
+  damageTaken: number
+  visionScore: number
+  ccTimeSecs: number
+  items: number[]
+  perkPrimaryStyle: number
+  perkSubStyle: number
+  /** 0..100 */
+  killParticipation: number
+  /** 0..100 */
+  damageShare: number
+}
+
+export interface MatchDetail {
+  gameId: number
+  gameCreation: number
+  gameDurationSecs: number
+  queueId: number
+  gameMode: string
+  mapId: number
+  gameEndedInEarlySurrender: boolean
+  teams: MatchTeamDetail[]
+  participants: MatchParticipantDetail[]
+}
+
+export interface SummonerProfile {
+  summoner: CurrentSummoner
+  ranked: RankedStats | null
 }
 
 /** 与 Rust `companion_model::Error::code()` 保持一致；未知错误码按 INTERNAL_ERROR 兜底。 */

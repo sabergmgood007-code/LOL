@@ -229,6 +229,33 @@ mod tests {
         let ranked = lcu.current_ranked_stats().await.unwrap();
         assert!(!ranked.queue_map.is_empty());
         let games = lcu.current_summoner_matches(0, 19).await.unwrap();
+        let me = lcu.current_summoner().await.unwrap();
+        let name = me.game_name.as_deref().unwrap();
+        let query = format!("{}#{}", name, me.tag_line.as_deref().unwrap());
+        let profile = lcu.lookup_summoner(&query).await.unwrap();
+        assert_eq!(profile.puuid, me.puuid);
+        assert_eq!(profile.summoner_level, me.summoner_level);
+        assert_eq!(profile.profile_icon_id, me.profile_icon_id);
+        let id = profile.puuid.as_deref().unwrap();
+        let ranks = lcu.ranked_stats_by_puuid(id).await.unwrap();
+        let page = lcu.matches_by_puuid(id, 0, 19).await.unwrap();
+        let detail = lcu.match_detail(page[0].game_id).await.unwrap();
+        assert_eq!(detail.game_id, page[0].game_id);
+        assert!(
+            detail
+                .participants
+                .iter()
+                .any(|p| p.puuid.as_deref() == Some(id))
+        );
+        assert!(detail.participants.iter().all(|p| p.items.len() == 7));
+        println!(
+            "non_ascii={} ranked={} matches={} participants={} teams={}",
+            !name.is_ascii(),
+            ranks.queue_map.len(),
+            page.len(),
+            detail.participants.len(),
+            detail.teams.len()
+        );
         assert!(!games.is_empty());
         assert!(games.iter().all(|game| game.items.len() == 7));
         assert!(

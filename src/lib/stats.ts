@@ -110,6 +110,8 @@ export interface MatchFilterable {
   modeLabel?: string
   season: string
   outcome: 'win' | 'loss'
+  /** 重开局不计胜负，但可被「重开」关键词搜到 */
+  remake?: boolean
 }
 
 export interface MatchFilters {
@@ -136,7 +138,7 @@ export function filterMatches<T extends MatchFilterable>(
       match.championName,
       match.modeLabel ?? match.mode,
       match.summonerName,
-      match.outcome === 'win' ? '胜利 胜' : '失败 负',
+      match.remake ? '重开 重开局' : match.outcome === 'win' ? '胜利 胜' : '失败 负',
     ]
       .join(' ')
       .toLowerCase()
@@ -146,23 +148,32 @@ export function filterMatches<T extends MatchFilterable>(
 
 export interface MatchSummarizable {
   outcome: 'win' | 'loss'
+  /** 重开局不计入胜率分子分母与平均 KDA */
+  remake?: boolean
   kda: { kills: number; deaths: number; assists: number }
 }
 
 export interface MatchSummary {
+  /** 有效场次（不含重开局） */
   count: number
   wins: number
   losses: number
+  /** 重开局场次（展示用，不计入 count / 胜率 / 平均 KDA） */
+  remakes: number
   winRate: number | null
   avgKda: number | null
 }
 
-/** 汇总当前筛选结果的胜负、胜率与平均 KDA；空列表返回 null 指标 */
+/** 汇总当前筛选结果的胜负、胜率与平均 KDA；重开局不计入分子分母，空列表/全是重开返回 null 指标 */
 export function summarizeMatches(matches: readonly MatchSummarizable[]): MatchSummary {
-  const count = matches.length
-  if (count === 0) return { count: 0, wins: 0, losses: 0, winRate: null, avgKda: null }
-  const wins = matches.filter((match) => match.outcome === 'win').length
-  const totalKda = matches.reduce(
+  const remakes = matches.filter((match) => match.remake === true).length
+  const decided = matches.filter((match) => match.remake !== true)
+  const count = decided.length
+  if (count === 0) {
+    return { count: 0, wins: 0, losses: 0, remakes, winRate: null, avgKda: null }
+  }
+  const wins = decided.filter((match) => match.outcome === 'win').length
+  const totalKda = decided.reduce(
     (sum, match) => sum + kdaRatio(match.kda.kills, match.kda.deaths, match.kda.assists),
     0,
   )
@@ -170,6 +181,7 @@ export function summarizeMatches(matches: readonly MatchSummarizable[]): MatchSu
     count,
     wins,
     losses: count - wins,
+    remakes,
     winRate: winRatePercent(wins, count - wins),
     avgKda: Math.round((totalKda / count) * 100) / 100,
   }

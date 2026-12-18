@@ -5,7 +5,9 @@ import type {
   ChampionRecord,
   ClientSnapshot,
   LiveSnapshot,
+  MatchDetail,
   MatchSummary,
+  SummonerProfile,
   SyncReport,
 } from '@/types/ipc'
 
@@ -18,6 +20,10 @@ export const clientCommands = {
   refresh: () => invoke<ClientSnapshot>('client_refresh'),
   acceptReadyCheck: () => invoke<void>('client_accept_ready_check'),
   matchHistory: (count = 20) => invoke<MatchSummary[]>('client_get_match_history', { count }),
+  lookupSummoner: (query: string) => invoke<SummonerProfile>('client_lookup_summoner', { query }),
+  summonerMatches: (params: { puuid?: string | null; begIndex?: number; endIndex?: number }) =>
+    invoke<MatchSummary[]>('client_get_summoner_matches', params),
+  matchDetail: (gameId: number) => invoke<MatchDetail>('client_get_match_detail', { gameId }),
 }
 
 export const settingsCommands = {

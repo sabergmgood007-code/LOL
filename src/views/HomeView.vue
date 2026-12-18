@@ -18,6 +18,7 @@ import {
   rankEmblemUrl,
 } from '@/lib/assets'
 import { CURRENT_SUMMONER_DISPLAY, itemName } from '@/lib/demo'
+import { matchResultKind, matchResultLabel } from '@/lib/matches'
 import { STAGES, rankLabel, summonerDisplayName } from '@/lib/phase'
 import { formatDuration, formatPercent, winRatePercent } from '@/lib/stats'
 import { useAssetsStore } from '@/stores/assets'
@@ -43,11 +44,11 @@ const {
 } = storeToRefs(clientStore)
 const { championVersion } = storeToRefs(assetsStore)
 const {
-  matches: matchRecords,
-  source: matchSource,
-  error: matchError,
-  favoriteChampions,
-  trend: matchTrend,
+  selfMatches: matchRecords,
+  selfSource: matchSource,
+  selfError: matchError,
+  selfFavoriteChampions: favoriteChampions,
+  selfTrend: matchTrend,
 } = storeToRefs(matchesStore)
 const {
   autoAccept,
@@ -67,14 +68,18 @@ const isLiveSource = computed(() => matchSource.value === 'live')
 
 onMounted(() => {
   void automationStore.ensureLoaded()
-  void matchesStore.ensureLoaded()
+  // 首页只加载当前登录玩家自己的近期战绩（不受战绩页查看他人影响）
+  void matchesStore.ensureSelfLoaded()
 })
 
-// 连接状态 / 召唤师就绪后自动拉取真实战绩；断开或未连接回到示例战绩
-watch([isConnected, summoner], ([connected, current]) => {
-  if (connected && current) void matchesStore.refresh()
-  else matchesStore.useDemo()
-})
+// 连接状态 / 召唤师就绪后只刷新自己的战绩；断开或未连接回到示例战绩
+watch(
+  [isConnected, () => summoner.value?.puuid ?? null],
+  ([connected]) => {
+    if (connected && summoner.value) void matchesStore.refreshSelf()
+    else matchesStore.useDemo()
+  },
+)
 
 // —— Hero 欢迎区 ——
 
@@ -84,8 +89,8 @@ async function refreshClient() {
   if (refreshing.value) return
   refreshing.value = true
   try {
-    // 同时刷新客户端快照与真实战绩
-    await Promise.all([clientStore.refresh(), matchesStore.refresh()])
+    // 同时刷新客户端快照与自己的真实战绩（不会覆盖战绩页正在查看的他人）
+    await Promise.all([clientStore.refresh(), matchesStore.refreshSelf()])
   } finally {
     refreshing.value = false
   }
@@ -190,6 +195,14 @@ const recentMatches = computed(() => matchRecords.value.slice(0, 4))
 
 function itemSrc(itemId: number): string {
   return itemIconUrl(itemId, ddragonVersion.value)
+}
+
+function resultKind(match: { outcome: 'win' | 'loss'; remake: boolean }) {
+  return matchResultKind(match)
+}
+
+function resultLabel(match: { outcome: 'win' | 'loss'; remake: boolean }) {
+  return matchResultLabel(match)
 }
 
 function handleAutoAccept(enabled: boolean) {
@@ -319,10 +332,10 @@ function handleLiveAssistant(enabled: boolean) {
             <RouterLink
               :to="{ path: '/matches', query: { match: match.id } }"
               class="recent-row"
-              :class="match.outcome === 'win' ? 'is-win' : 'is-loss'"
+              :class="`is-${resultKind(match)}`"
             >
               <span class="recent-result">
-                <span class="recent-outcome">{{ match.outcome === 'win' ? '胜利' : '失败' }}</span>
+                <span class="recent-outcome">{{ resultLabel(match) }}</span>
                 <span class="recent-duration">{{ formatDuration(match.durationSecs) }}</span>
               </span>
 
@@ -1010,6 +1023,10 @@ function handleLiveAssistant(enabled: boolean) {
   background-color: var(--danger);
 }
 
+.recent-row.is-remake::before {
+  background-color: var(--track);
+}
+
 .recent-row:hover {
   border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
   background-color: var(--surface-strong);
@@ -1034,6 +1051,10 @@ function handleLiveAssistant(enabled: boolean) {
 
 .is-loss .recent-outcome {
   color: var(--danger);
+}
+
+.is-remake .recent-outcome {
+  color: var(--muted);
 }
 
 .recent-duration {

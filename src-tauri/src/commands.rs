@@ -9,7 +9,8 @@ use std::sync::Arc;
 use companion_assets::SyncReport;
 use companion_live::LiveSnapshot;
 use companion_model::{
-    AppEvent, AppSettings, AssetVersion, ChampionRecord, ClientSnapshot, MatchSummary, Result,
+    AppEvent, AppSettings, AssetVersion, ChampionRecord, ClientSnapshot, MatchDetail, MatchSummary,
+    Result, SummonerProfile,
 };
 use tauri::State;
 
@@ -47,6 +48,55 @@ pub async fn client_get_match_history(
         .current_lcu()?
         .current_summoner_matches(0, count - 1)
         .await
+}
+
+#[tauri::command]
+pub async fn client_lookup_summoner(
+    state: State<'_, Arc<AppState>>,
+    query: String,
+) -> Result<SummonerProfile> {
+    let lcu = state.current_lcu()?;
+    let summoner = lcu.lookup_summoner(&query).await?;
+    let ranked = match summoner.puuid.as_deref() {
+        Some(id) => lcu
+            .ranked_stats_by_puuid(id)
+            .await
+            .inspect_err(|error| tracing::warn!(%error,"summoner ranked stats unavailable"))
+            .ok(),
+        None => None,
+    };
+    Ok(SummonerProfile { summoner, ranked })
+}
+
+fn page_bounds(beg_index: Option<u32>, end_index: Option<u32>) -> (u32, u32) {
+    let beg = beg_index.unwrap_or(0);
+    let end = end_index
+        .unwrap_or_else(|| beg.saturating_add(19))
+        .clamp(beg, beg.saturating_add(39));
+    (beg, end)
+}
+
+#[tauri::command]
+pub async fn client_get_summoner_matches(
+    state: State<'_, Arc<AppState>>,
+    puuid: Option<String>,
+    beg_index: Option<u32>,
+    end_index: Option<u32>,
+) -> Result<Vec<MatchSummary>> {
+    let lcu = state.current_lcu()?;
+    let (beg, end) = page_bounds(beg_index, end_index);
+    match puuid.as_deref().map(str::trim) {
+        None | Some("") => lcu.current_summoner_matches(beg, end).await,
+        Some(id) => lcu.matches_by_puuid(id, beg, end).await,
+    }
+}
+
+#[tauri::command]
+pub async fn client_get_match_detail(
+    state: State<'_, Arc<AppState>>,
+    game_id: i64,
+) -> Result<MatchDetail> {
+    state.current_lcu()?.match_detail(game_id).await
 }
 
 /// 手动接受对局（界面上的"接受"按钮）。
@@ -94,4 +144,16 @@ pub async fn assets_list_champions(state: State<'_, Arc<AppState>>) -> Result<Ve
 #[tauri::command]
 pub async fn assets_sync_champions(state: State<'_, Arc<AppState>>) -> Result<SyncReport> {
     state.assets.sync_champions().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn page_bounds_are_inclusive_and_never_overflow() {
+        assert_eq!(page_bounds(None, None), (0, 19));
+        assert_eq!(page_bounds(Some(20), Some(100)), (20, 59));
+        assert_eq!(page_bounds(Some(20), Some(4)), (20, 20));
+        assert_eq!(page_bounds(Some(u32::MAX), None), (u32::MAX, u32::MAX));
+    }
 }

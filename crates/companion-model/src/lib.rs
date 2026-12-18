@@ -31,7 +31,9 @@ pub use events::{
     AppEvent, ClientStatusEvent, EVT_CLIENT_STATUS, EVT_GAMEFLOW_PHASE, EVT_RANKED, EVT_SUMMONER,
     GameflowPhaseEvent,
 };
-pub use history::MatchSummary;
+pub use history::{
+    MatchDetail, MatchParticipantDetail, MatchSummary, MatchTeamDetail, SummonerProfile,
+};
 pub use notes::PlayerNote;
 pub use phase::GameflowPhase;
 pub use settings::{

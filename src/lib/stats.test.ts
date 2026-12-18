@@ -233,6 +233,32 @@ describe('filterMatches', () => {
   it('多个条件同时生效，无匹配返回空数组', () => {
     expect(filterMatches(matches, { query: '胜利', mode: 'aram', season: null })).toEqual([])
   })
+
+  it('重开局可用「重开」关键词搜到，且不再按胜负关键词匹配', () => {
+    const withRemake: MatchFilterable[] = [
+      ...matches,
+      {
+        championAlias: 'Yasuo',
+        championName: '亚索',
+        summonerName: 'Akari_Sora',
+        mode: 'solo',
+        modeLabel: '单双排位赛',
+        season: 'S15',
+        outcome: 'win',
+        remake: true,
+      },
+    ]
+    expect(
+      filterMatches(withRemake, { query: '重开', mode: null, season: null }).map(
+        (item) => item.championAlias,
+      ),
+    ).toEqual(['Yasuo'])
+    expect(
+      filterMatches(withRemake, { query: '胜利', mode: null, season: null }).map(
+        (item) => item.championAlias,
+      ),
+    ).toEqual(['Ahri', 'Ezreal'])
+  })
 })
 
 describe('summarizeMatches', () => {
@@ -245,6 +271,7 @@ describe('summarizeMatches', () => {
     expect(summary.count).toBe(3)
     expect(summary.wins).toBe(2)
     expect(summary.losses).toBe(1)
+    expect(summary.remakes).toBe(0)
     expect(summary.winRate).toBe(66.7)
     expect(summary.avgKda).toBe(6.2)
   })
@@ -254,6 +281,7 @@ describe('summarizeMatches', () => {
       count: 0,
       wins: 0,
       losses: 0,
+      remakes: 0,
       winRate: null,
       avgKda: null,
     })
@@ -262,5 +290,34 @@ describe('summarizeMatches', () => {
   it('死亡为 0 的场次不会出现除零', () => {
     const summary = summarizeMatches([{ outcome: 'win', kda: { kills: 5, deaths: 0, assists: 5 } }])
     expect(summary.avgKda).toBe(10)
+  })
+
+  it('重开局不计入胜率分子分母与平均 KDA', () => {
+    const summary = summarizeMatches([
+      { outcome: 'win', kda: { kills: 10, deaths: 2, assists: 10 } },
+      { outcome: 'loss', kda: { kills: 2, deaths: 6, assists: 4 } },
+      { outcome: 'win', remake: true, kda: { kills: 0, deaths: 1, assists: 0 } },
+    ])
+    expect(summary.count).toBe(2)
+    expect(summary.wins).toBe(1)
+    expect(summary.losses).toBe(1)
+    expect(summary.remakes).toBe(1)
+    expect(summary.winRate).toBe(50)
+    expect(summary.avgKda).toBe(5.5)
+  })
+
+  it('全是重开局时胜率与平均 KDA 为 null', () => {
+    const summary = summarizeMatches([
+      { outcome: 'win', remake: true, kda: { kills: 0, deaths: 1, assists: 0 } },
+      { outcome: 'loss', remake: true, kda: { kills: 1, deaths: 0, assists: 0 } },
+    ])
+    expect(summary).toEqual({
+      count: 0,
+      wins: 0,
+      losses: 0,
+      remakes: 2,
+      winRate: null,
+      avgKda: null,
+    })
   })
 })
