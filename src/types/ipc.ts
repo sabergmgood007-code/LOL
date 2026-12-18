@@ -1,0 +1,152 @@
+/**
+ * 与 Rust `companion-model` 一一对应的类型。
+ * 修改任何一边的字段时，必须同步修改另一边（Rust 侧统一序列化为 camelCase）。
+ */
+
+export type ClientStatus = 'stopped' | 'connecting' | 'connected' | 'disconnected'
+
+/** LCU `/lol-gameflow/v1/gameflow-phase` 的取值。Riot 新增的阶段会以原始字符串透传。 */
+export type GameflowPhase =
+  | 'None'
+  | 'Lobby'
+  | 'Matchmaking'
+  | 'ReadyCheck'
+  | 'ChampSelect'
+  | 'GameStart'
+  | 'InProgress'
+  | 'WaitingForStats'
+  | 'PreEndOfGame'
+  | 'EndOfGame'
+  | 'Reconnect'
+  | (string & {})
+
+/** LCU 里各种 id 字段时而是数字、时而是字符串，Rust 侧原样透传 */
+export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue }
+
+export interface CurrentSummoner {
+  puuid: string | null
+  gameName: string | null
+  tagLine: string | null
+  displayName: string | null
+  summonerId: JsonValue | null
+  accountId: JsonValue | null
+  summonerLevel: number
+  profileIconId: number
+  xpSinceLastLevel: number | null
+  xpUntilNextLevel: number | null
+}
+
+export interface RankedQueue {
+  queueType: string
+  tier: string
+  division: string | null
+  leaguePoints: number
+  wins: number
+  losses: number
+}
+
+export interface RankedStats {
+  queueMap: RankedQueue[]
+}
+
+/** 应用启动或主动刷新时的完整快照 */
+export interface ClientSnapshot {
+  status: ClientStatus
+  port: number | null
+  phase: GameflowPhase | null
+  summoner: CurrentSummoner | null
+  ranked: RankedStats | null
+}
+
+export interface ClientStatusEvent {
+  status: ClientStatus
+  port: number | null
+  changedAt: number
+}
+
+export interface GameflowPhaseEvent {
+  phase: GameflowPhase
+  changedAt: number
+}
+
+export interface AutoPickSettings {
+  enabled: boolean
+  championIds: number[]
+  lockDelayMs: number
+}
+
+export interface AutomationSettings {
+  autoAccept: boolean
+  autoPick: AutoPickSettings
+}
+
+export interface AppSettings {
+  automation: AutomationSettings
+}
+
+export type Side = 'blue' | 'red'
+
+export interface TeamSnapshot {
+  side: Side
+  kills: number
+  baronKills: number
+  dragonKills: number
+  towerKills: number
+  inhibitorKills: number
+  riftHeraldKills: number
+}
+
+export interface PlayerSnapshot {
+  side: Side
+  summonerName: string
+  championName: string
+  kills: number
+  deaths: number
+  assists: number
+  creepScore: number
+  wardScore: number
+  isDead: boolean
+  respawnsInSecs: number | null
+  kda: number
+}
+
+export interface LiveSnapshot {
+  gameTimeSecs: number
+  mapName: string
+  gameMode: string
+  teams: TeamSnapshot[]
+  players: PlayerSnapshot[]
+}
+
+export interface AssetVersion {
+  kind: string
+  version: string
+  updatedAt: number
+}
+
+export interface SyncReport {
+  kind: string
+  fromVersion: string | null
+  toVersion: string
+  records: number
+  updated: boolean
+}
+
+/** 与 Rust `companion_model::Error::code()` 保持一致；未知错误码按 INTERNAL_ERROR 兜底。 */
+export type ErrorCode =
+  | 'CLIENT_NOT_RUNNING'
+  | 'CLIENT_NOT_CONNECTED'
+  | 'CONNECTION_LOST'
+  | 'LCU_REQUEST_FAILED'
+  | 'LCU_HTTP_ERROR'
+  | 'LIVE_REQUEST_FAILED'
+  | 'PARSE_ERROR'
+  | 'STORAGE_ERROR'
+  | 'ASSET_ERROR'
+  | 'NOT_IMPLEMENTED'
+  | 'INTERNAL_ERROR'
+
+export interface IpcError {
+  code: ErrorCode | (string & {})
+  message: string
+}

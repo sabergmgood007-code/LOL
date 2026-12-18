@@ -1,0 +1,15 @@
+[package]
+name = "companion-automation"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "自动化状态机：按游戏阶段触发接受对局、选英雄等动作"
+
+[dependencies]
+async-trait = { workspace = true }
+companion-model = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

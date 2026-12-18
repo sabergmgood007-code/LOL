@@ -1,0 +1,13 @@
+[package]
+name = "companion-sgp"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "战绩深度查询适配器与限流器（接口接入待实现）"
+
+[dependencies]
+tokio = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

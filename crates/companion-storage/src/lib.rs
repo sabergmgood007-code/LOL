@@ -1,0 +1,403 @@
+//! `companion-storage` —— 本地 SQLite 持久化层。
+//!
+//! 职责：建库、跑迁移、给其他模块提供类型化的读写方法。
+//!
+//! 连接用 `Mutex` 串行化。这里的查询都是毫秒级的本地读写，直接在同步代码里持锁即可；
+//! 将来如果有批量导入这类重操作，由调用方放进阻塞线程再执行。
+
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
+
+use companion_model::{
+    AppSettings, AssetVersion, ChampionRecord, Error, PlayerNote, Result, SETTINGS_KEY, asset_kind,
+    now_ms,
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Serialize, de::DeserializeOwned};
+
+mod migrations;
+
+/// 把 rusqlite 的错误统一转成 [`Error::Storage`]（保留原始信息）。
+/// 两个类型都不在本 crate，无法直接写 `From` 实现，所以用这个辅助函数。
+fn db<T>(result: rusqlite::Result<T>) -> Result<T> {
+    result.map_err(|e| Error::Storage(e.to_string()))
+}
+
+pub struct Storage {
+    conn: Mutex<Connection>,
+}
+
+impl Storage {
+    /// 打开（或创建）数据库文件，并在需要时自动建好父目录、套用迁移。
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+            && !parent.exists()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        Self::init(db(Connection::open(path))?)
+    }
+
+    /// 内存库：单元测试和不落盘的场景使用。
+    pub fn open_in_memory() -> Result<Self> {
+        Self::init(db(Connection::open_in_memory())?)
+    }
+
+    fn init(conn: Connection) -> Result<Self> {
+        // WAL 让"后台任务写缓存"和"界面读设置"可以同时进行而不互相阻塞。
+        // 该 PRAGMA 会返回一行当前模式，所以用 query_row 而不是 execute_batch。
+        let _mode: String = db(conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0)))?;
+        db(conn.execute_batch("PRAGMA foreign_keys = ON;"))?;
+        db(conn.busy_timeout(Duration::from_secs(3)))?;
+        let mut conn = conn;
+        migrations::apply(&mut conn)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    /// 持锁期间拿到的连接归当前调用方独占。即使别的线程在持锁时 panic，也不让整个应用失去存储能力。
+    fn lock(&self) -> MutexGuard<'_, Connection> {
+        self.conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    // —— settings（JSON 值）——
+
+    /// 读取一条 JSON 设置。键不存在返回 `None`；
+    /// 键存在但 JSON 损坏则返回错误 —— 不静默当成默认值，避免悄悄覆盖用户数据。
+    pub fn get_setting<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+        let raw: Option<String> =
+            self.query_optional("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })?;
+        raw.map(|json| serde_json::from_str::<T>(&json).map_err(Error::from))
+            .transpose()
+    }
+
+    pub fn set_setting<T: Serialize>(&self, key: &str, value: &T) -> Result<()> {
+        let json = serde_json::to_string(value)?;
+        db(self.lock().execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            params![key, json, now_ms()],
+        ))?;
+        Ok(())
+    }
+
+    /// 应用设置；从未保存过时返回默认值。
+    pub fn load_settings(&self) -> Result<AppSettings> {
+        Ok(self
+            .get_setting::<AppSettings>(SETTINGS_KEY)?
+            .unwrap_or_default())
+    }
+
+    pub fn save_settings(&self, settings: &AppSettings) -> Result<()> {
+        self.set_setting(SETTINGS_KEY, settings)
+    }
+
+    // —— asset_versions ——
+
+    pub fn asset_versions(&self) -> Result<Vec<AssetVersion>> {
+        let conn = self.lock();
+        let mut stmt =
+            db(conn.prepare("SELECT kind, version, updated_at FROM asset_versions ORDER BY kind"))?;
+        let rows = db(stmt.query_map([], asset_version_from_row))?;
+        rows.map(db).collect()
+    }
+
+    pub fn asset_version(&self, kind: &str) -> Result<Option<String>> {
+        self.query_optional(
+            "SELECT version FROM asset_versions WHERE kind = ?1",
+            [kind],
+            |row| row.get(0),
+        )
+    }
+
+    pub fn set_asset_version(&self, kind: &str, version: &str) -> Result<()> {
+        db(self.lock().execute(
+            "INSERT INTO asset_versions (kind, version, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(kind) DO UPDATE SET version = excluded.version, updated_at = excluded.updated_at",
+            params![kind, version, now_ms()],
+        ))?;
+        Ok(())
+    }
+
+    // —— champions ——
+
+    /// 整表替换英雄静态表，并在同一个事务里记录数据版本：两者要么同时生效，要么都不生效。
+    pub fn replace_champions(&self, version: &str, records: &[ChampionRecord]) -> Result<()> {
+        let mut conn = self.lock();
+        let tx = db(conn.transaction())?;
+        db(tx.execute("DELETE FROM champions", []))?;
+        {
+            let mut stmt = db(tx.prepare(
+                "INSERT INTO champions (id, alias, name, version) VALUES (?1, ?2, ?3, ?4)",
+            ))?;
+            for record in records {
+                db(stmt.execute(params![record.id, record.alias, record.name, version]))?;
+            }
+        }
+        db(tx.execute(
+            "INSERT INTO asset_versions (kind, version, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(kind) DO UPDATE SET version = excluded.version, updated_at = excluded.updated_at",
+            params![asset_kind::CHAMPION, version, now_ms()],
+        ))?;
+        db(tx.commit())?;
+        Ok(())
+    }
+
+    pub fn champions(&self) -> Result<Vec<ChampionRecord>> {
+        let conn = self.lock();
+        let mut stmt = db(conn.prepare("SELECT id, alias, name FROM champions ORDER BY id"))?;
+        let rows = db(stmt.query_map([], champion_from_row))?;
+        rows.map(db).collect()
+    }
+
+    pub fn champion(&self, id: i64) -> Result<Option<ChampionRecord>> {
+        self.query_optional(
+            "SELECT id, alias, name FROM champions WHERE id = ?1",
+            [id],
+            champion_from_row,
+        )
+    }
+
+    // —— player_notes ——
+
+    pub fn player_note(&self, puuid: &str) -> Result<Option<PlayerNote>> {
+        self.query_optional(
+            "SELECT puuid, tag, note, updated_at FROM player_notes WHERE puuid = ?1",
+            [puuid],
+            |row| {
+                Ok(PlayerNote {
+                    puuid: row.get(0)?,
+                    tag: row.get(1)?,
+                    note: row.get(2)?,
+                    updated_at: row.get(3)?,
+                })
+            },
+        )
+    }
+
+    pub fn set_player_note(&self, puuid: &str, tag: &str, note: &str) -> Result<()> {
+        db(self.lock().execute(
+            "INSERT INTO player_notes (puuid, tag, note, updated_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(puuid) DO UPDATE SET tag = excluded.tag, note = excluded.note, updated_at = excluded.updated_at",
+            params![puuid, tag, note, now_ms()],
+        ))?;
+        Ok(())
+    }
+
+    // —— match_cache ——
+
+    /// 取缓存的原始对局 JSON；没有则返回 `None`，由调用方去请求接口。
+    pub fn match_cache_get(&self, puuid: &str, game_id: &str) -> Result<Option<String>> {
+        self.query_optional(
+            "SELECT payload FROM match_cache WHERE puuid = ?1 AND game_id = ?2",
+            params![puuid, game_id],
+            |row| row.get(0),
+        )
+    }
+
+    pub fn match_cache_put(&self, puuid: &str, game_id: &str, payload_json: &str) -> Result<()> {
+        db(self.lock().execute(
+            "INSERT INTO match_cache (puuid, game_id, payload, fetched_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(puuid, game_id) DO UPDATE SET payload = excluded.payload, fetched_at = excluded.fetched_at",
+            params![puuid, game_id, payload_json, now_ms()],
+        ))?;
+        Ok(())
+    }
+
+    /// 执行至多返回一行的查询；没有匹配行时返回 `None`。
+    fn query_optional<T>(
+        &self,
+        sql: &str,
+        params: impl rusqlite::Params,
+        map: fn(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<Option<T>> {
+        db(self.lock().query_row(sql, params, map).optional())
+    }
+
+    /// 需要自己写 SQL 时使用（只读、读写都可以），连接已处于锁保护之下。
+    pub fn with_conn<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
+        let conn = self.lock();
+        db(f(&conn))
+    }
+}
+
+fn asset_version_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AssetVersion> {
+    Ok(AssetVersion {
+        kind: row.get(0)?,
+        version: row.get(1)?,
+        updated_at: row.get(2)?,
+    })
+}
+
+fn champion_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChampionRecord> {
+    Ok(ChampionRecord {
+        id: row.get(0)?,
+        alias: row.get(1)?,
+        name: row.get(2)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_db_path(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "companion-storage-{tag}-{}-{nanos}.sqlite",
+            std::process::id()
+        ))
+    }
+
+    fn remove_db(path: &Path) {
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(PathBuf::from(path).with_file_name(format!(
+                "{}{suffix}",
+                path.file_name().unwrap().to_string_lossy()
+            )));
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct WindowState {
+        width: u32,
+        theme: String,
+    }
+
+    #[test]
+    fn settings_round_trip_and_missing_key() {
+        let storage = Storage::open_in_memory().unwrap();
+        assert_eq!(storage.load_settings().unwrap(), AppSettings::default());
+
+        let state = WindowState {
+            width: 1120,
+            theme: "sakura".into(),
+        };
+        storage.set_setting("ui.window", &state).unwrap();
+        assert_eq!(
+            storage.get_setting::<WindowState>("ui.window").unwrap(),
+            Some(state)
+        );
+        assert_eq!(storage.get_setting::<WindowState>("ui.nope").unwrap(), None);
+    }
+
+    #[test]
+    fn app_settings_persist() {
+        let storage = Storage::open_in_memory().unwrap();
+        let settings = AppSettings {
+            automation: companion_model::AutomationSettings {
+                auto_accept: true,
+                ..Default::default()
+            },
+        };
+        storage.save_settings(&settings).unwrap();
+        assert_eq!(storage.load_settings().unwrap(), settings);
+    }
+
+    #[test]
+    fn corrupt_setting_json_is_an_error_not_a_default() {
+        let storage = Storage::open_in_memory().unwrap();
+        storage
+            .set_setting("broken", &"not json for a struct")
+            .unwrap();
+        let err = storage.get_setting::<WindowState>("broken").unwrap_err();
+        assert_eq!(err.code(), "PARSE_ERROR");
+    }
+
+    #[test]
+    fn champions_replace_and_version_in_one_transaction() {
+        let storage = Storage::open_in_memory().unwrap();
+        assert_eq!(storage.asset_version(asset_kind::CHAMPION).unwrap(), None);
+
+        let records = vec![
+            ChampionRecord {
+                id: 103,
+                alias: "Ahri".into(),
+                name: "阿狸".into(),
+            },
+            ChampionRecord {
+                id: 64,
+                alias: "LeeSin".into(),
+                name: "盲僧".into(),
+            },
+        ];
+        storage.replace_champions("15.24.1", &records).unwrap();
+        assert_eq!(storage.champions().unwrap()[0].id, 64, "ordered by id");
+        assert_eq!(storage.champion(103).unwrap(), Some(records[0].clone()));
+        assert_eq!(
+            storage
+                .asset_version(asset_kind::CHAMPION)
+                .unwrap()
+                .as_deref(),
+            Some("15.24.1")
+        );
+
+        // 重新同步后旧数据被整体替换
+        storage.replace_champions("15.25.1", &records[..1]).unwrap();
+        assert_eq!(storage.champions().unwrap().len(), 1);
+        assert_eq!(storage.champion(64).unwrap(), None);
+    }
+
+    #[test]
+    fn notes_and_match_cache_round_trip() {
+        let storage = Storage::open_in_memory().unwrap();
+        assert_eq!(storage.player_note("p1").unwrap(), None);
+        storage
+            .set_player_note("p1", "高手", "打野节奏很好")
+            .unwrap();
+        let note = storage.player_note("p1").unwrap().unwrap();
+        assert_eq!(
+            (note.tag.as_str(), note.note.as_str()),
+            ("高手", "打野节奏很好")
+        );
+
+        assert_eq!(storage.match_cache_get("p1", "g1").unwrap(), None);
+        storage.match_cache_put("p1", "g1", "{\"a\":1}").unwrap();
+        storage.match_cache_put("p1", "g1", "{\"a\":2}").unwrap();
+        assert_eq!(
+            storage.match_cache_get("p1", "g1").unwrap().as_deref(),
+            Some("{\"a\":2}")
+        );
+    }
+
+    #[test]
+    fn file_database_survives_reopen_without_losing_data() {
+        let path = temp_db_path("reopen");
+        remove_db(&path);
+        {
+            let storage = Storage::open(&path).unwrap();
+            storage
+                .set_setting(
+                    "ui.window",
+                    &WindowState {
+                        width: 800,
+                        theme: "mint".into(),
+                    },
+                )
+                .unwrap();
+        }
+        let storage = Storage::open(&path).unwrap();
+        assert_eq!(
+            storage
+                .get_setting::<WindowState>("ui.window")
+                .unwrap()
+                .unwrap()
+                .width,
+            800
+        );
+        remove_db(&path);
+    }
+}

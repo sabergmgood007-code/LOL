@@ -1,0 +1,13 @@
+[package]
+name = "companion-watcher"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "进程与连接守护：发现 LeagueClientUx 并解析端口与 token"
+
+[dependencies]
+companion-model = { workspace = true }
+sysinfo = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }

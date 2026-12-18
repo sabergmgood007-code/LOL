@@ -1,0 +1,10 @@
+[package]
+name = "companion-voice"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "语音播报：把对局事件映射成语音提示（播放后端待接入）"
+
+[dependencies]
+companion-model = { workspace = true }

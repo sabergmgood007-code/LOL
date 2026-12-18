@@ -1,0 +1,10 @@
+[package]
+name = "companion-analyzer"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "战绩分析与打标引擎（纯计算）"
+
+[dependencies]
+companion-model = { workspace = true }

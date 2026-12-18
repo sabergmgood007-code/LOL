@@ -1,0 +1,13 @@
+[package]
+name = "companion-live"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "局内实时数据适配器（Live Client Data API，127.0.0.1:2999）"
+
+[dependencies]
+companion-model = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

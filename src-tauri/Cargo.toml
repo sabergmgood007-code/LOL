@@ -1,0 +1,48 @@
+[package]
+name = "lol-companion"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "峡谷伴侣：基于 Tauri 的英雄联盟游戏伴侣"
+
+# `lol_companion_lib` 这个库名带 `_lib` 后缀，是为了避免和可执行文件同名 —— 在 Windows 上
+# 同名会导致链接冲突，见 https://github.com/rust-lang/cargo/issues/8519
+#
+# 只声明 `rlib`：本程序只面向桌面端，不需要模板里给移动端准备的 `staticlib` / `cdylib`。
+# 而且在 windows-gnu 工具链上，`cdylib` 会导出 Tauri 的全部符号，gnu 链接器会直接报
+# "export ordinal too large" 而失败。
+[lib]
+name = "lol_companion_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# —— 内部 crate ——
+companion-analyzer = { workspace = true }
+companion-assets = { workspace = true }
+companion-automation = { workspace = true }
+companion-http = { workspace = true }
+companion-lcu = { workspace = true }
+companion-live = { workspace = true }
+companion-model = { workspace = true }
+companion-sgp = { workspace = true }
+companion-storage = { workspace = true }
+companion-voice = { workspace = true }
+companion-watcher = { workspace = true }
+
+# —— Tauri ——
+tauri = { version = "2", features = [] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-window-state = "2"
+
+# —— 运行时与基础库 ——
+reqwest = { workspace = true }
+rustls = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-appender = { workspace = true }
+tracing-subscriber = { workspace = true }

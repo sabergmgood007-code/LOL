@@ -1,0 +1,122 @@
+import { computed, shallowRef } from 'vue'
+import { defineStore } from 'pinia'
+import type { UnlistenFn } from '@tauri-apps/api/event'
+
+import { clientCommands } from '@/lib/ipc/commands'
+import { clientEvents } from '@/lib/ipc/events'
+import { toIpcError } from '@/lib/ipc/errors'
+import { isInGame, mascotLine, mascotMood, phaseLabel, stageOf } from '@/lib/phase'
+import type {
+  ClientSnapshot,
+  ClientStatus,
+  CurrentSummoner,
+  GameflowPhase,
+  RankedStats,
+} from '@/types/ipc'
+
+const SOLO_DUO = 'RANKED_SOLO_5x5'
+
+/**
+ * 客户端状态的唯一数据源。
+ * 数据全部来自 Rust：实时事件负责推送变化，快照负责给出初始状态。
+ */
+export const useClientStore = defineStore('client', () => {
+  const status = shallowRef<ClientStatus>('stopped')
+  const port = shallowRef<number | null>(null)
+  const phase = shallowRef<GameflowPhase | null>(null)
+  const summoner = shallowRef<CurrentSummoner | null>(null)
+  const ranked = shallowRef<RankedStats | null>(null)
+  /** 最近一次启动订阅或刷新失败的提示；为空表示一切正常 */
+  const error = shallowRef<string | null>(null)
+
+  const isConnected = computed(() => status.value === 'connected')
+  const inGame = computed(() => isConnected.value && isInGame(phase.value))
+  const stage = computed(() => stageOf(phase.value))
+  const phaseText = computed(() => phaseLabel(phase.value))
+  const mood = computed(() => mascotMood(status.value, phase.value))
+  const mascotText = computed(() => mascotLine(status.value, phase.value))
+  const soloRank = computed(() => ranked.value?.queueMap.find((q) => q.queueType === SOLO_DUO) ?? null)
+
+  let unlisten: UnlistenFn[] = []
+  let started = false
+
+  function applySnapshot(snapshot: ClientSnapshot) {
+    status.value = snapshot.status
+    port.value = snapshot.port
+    phase.value = snapshot.phase
+    summoner.value = snapshot.summoner
+    ranked.value = snapshot.ranked
+  }
+
+  /** 订阅实时事件并拉取初始快照。由根组件在挂载时调用，重复调用不会重复订阅。 */
+  async function bootstrap() {
+    if (started) return
+    started = true
+    error.value = null
+    try {
+      // 先订阅、再取快照：否则"订阅成功之前"发出的事件会丢
+      unlisten = await Promise.all([
+        clientEvents.status((event) => {
+          status.value = event.status
+          port.value = event.port
+          // 与 Rust `Snapshot::apply` 保持一致：重新连接时清掉上一个账号的旧数据，
+          // 断线时保留上一帧，界面可以继续显示上一次的画面
+          if (event.status === 'connecting') {
+            phase.value = null
+            summoner.value = null
+            ranked.value = null
+          }
+        }),
+        clientEvents.phase((event) => {
+          phase.value = event.phase
+          // 段位不通过事件推送。一局打完回到大厅时补一次快照，拿到的就是新段位
+          if (event.phase === 'Lobby') void refresh()
+        }),
+        clientEvents.summoner((next) => {
+          summoner.value = next
+        }),
+      ])
+      applySnapshot(await clientCommands.snapshot())
+    } catch (cause) {
+      error.value = toIpcError(cause).message
+    }
+  }
+
+  /** 重新向客户端拉一遍完整状态。失败时只记录提示，不打断界面。 */
+  async function refresh() {
+    try {
+      applySnapshot(await clientCommands.refresh())
+      error.value = null
+    } catch (cause) {
+      error.value = toIpcError(cause).message
+    }
+  }
+
+  /** 取消订阅。应用退出或测试时调用。 */
+  function dispose() {
+    unlisten.forEach((stop) => stop())
+    unlisten = []
+    started = false
+  }
+
+  return {
+    status,
+    port,
+    phase,
+    summoner,
+    ranked,
+    error,
+    // 派生状态
+    isConnected,
+    inGame,
+    stage,
+    phaseText,
+    mood,
+    mascotText,
+    soloRank,
+    // 动作
+    bootstrap,
+    refresh,
+    dispose,
+  }
+})

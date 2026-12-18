@@ -1,0 +1,12 @@
+{
+  "extends": "@vue/tsconfig/tsconfig.dom.json",
+  "include": ["src/**/*.d.ts", "src/**/*.ts", "src/**/*.vue"],
+  "compilerOptions": {
+    // 数组和对象按索引取值时结果带 undefined，强制调用方处理"取不到"的情况
+    "noUncheckedIndexedAccess": true,
+    "types": ["vite/client"],
+    "paths": {
+      "@/*": ["./src/*"]
+    }
+  }
+}

@@ -1,0 +1,165 @@
+@import 'tailwindcss';
+
+/* =====================================================================
+   主题令牌
+   所有随主题变化的值都是 <html> 上的自定义属性，切换主题只改 data-theme。
+   三套主题都按 WCAG 核算过：正文对比度 ≥ 4.5:1，控件边界 ≥ 3:1。
+   改颜色后请重新核算，脚本思路见 docs/architecture.md。
+   ===================================================================== */
+
+/* 樱花粉（默认） */
+:root {
+  color-scheme: light;
+  --bg: #faf3f5;
+  --surface: rgb(255 255 255 / 0.68);
+  --surface-strong: #ffffff;
+  --ink: #34252c;
+  --muted: #6f5a63;
+  --line: rgb(52 37 44 / 0.1);
+  --accent: #d9557f;
+  --accent-ink: #b02f5d;
+  --accent-strong: #b82f5c;
+  --on-accent: #ffffff;
+  --success: #1d7a4b;
+  --warn: #8a5600;
+  --danger: #b3261e;
+  --info: #1f5f8b;
+  --track: #93818b;
+  --knob: #ffffff;
+  --glow: rgb(217 85 127 / 0.12);
+  --shadow-rgb: 52 37 44;
+  --mascot-cloth: #e8749c;
+  --mascot-cloth-shade: #cf5a84;
+}
+
+/* 薄荷青 */
+:root[data-theme='mint'] {
+  --bg: #f1f8f5;
+  --surface: rgb(255 255 255 / 0.64);
+  --ink: #1b2b28;
+  --muted: #58716b;
+  --line: rgb(27 43 40 / 0.1);
+  --accent: #199c7a;
+  --accent-ink: #0d7458;
+  --accent-strong: #0e7a5e;
+  --info: #1a5f8f;
+  --track: #708c85;
+  --glow: rgb(25 156 122 / 0.12);
+  --shadow-rgb: 27 43 40;
+  --mascot-cloth: #34a68a;
+  --mascot-cloth-shade: #238a71;
+}
+
+/* 深色：不用纯黑纯白，边框用半透明白 */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #141318;
+  --surface: rgb(38 35 46 / 0.74);
+  --surface-strong: #211f28;
+  --ink: #efe9ee;
+  --muted: #a9a1af;
+  --line: rgb(255 255 255 / 0.09);
+  --accent: #f08fb4;
+  --accent-ink: #f6a9c6;
+  --accent-strong: #f08fb4;
+  --on-accent: #2a0f1a;
+  --success: #6cd6a0;
+  --warn: #f0bb62;
+  --danger: #ff8f85;
+  --info: #86c5f2;
+  --track: #78718a;
+  --knob: #e6e0ea;
+  --glow: rgb(240 143 180 / 0.1);
+  --shadow-rgb: 0 0 0;
+  --mascot-cloth: #7d4f74;
+  --mascot-cloth-shade: #633c5c;
+}
+
+/* 把令牌登记进 Tailwind：之后可以用 bg-surface、text-muted、border-line、font-num 等工具类 */
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-strong: var(--surface-strong);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-accent-strong: var(--accent-strong);
+  --color-on-accent: var(--on-accent);
+  --color-success: var(--success);
+  --color-warn: var(--warn);
+  --color-danger: var(--danger);
+  --color-info: var(--info);
+
+  /* 两套字体：正文与中文用系统界面字体，数字用 Bahnschrift（Windows 自带） */
+  --font-sans:
+    'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans SC',
+    system-ui, sans-serif;
+  --font-num: 'Bahnschrift', 'Segoe UI Variable Display', 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
+
+  --radius-panel: 14px;
+}
+
+/* 毛玻璃面板 */
+@utility panel {
+  background-color: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  box-shadow: 0 12px 32px -24px rgb(var(--shadow-rgb) / 0.5);
+  backdrop-filter: blur(18px) saturate(1.3);
+}
+
+/* 区块小标题：全大写必须配正字距 */
+@utility eyebrow {
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+@layer base {
+  html,
+  body,
+  #app {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.6;
+    color: var(--ink);
+    background-color: var(--bg);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  /* 键盘导航时才显示焦点环；鼠标点击不显示 */
+  :focus-visible {
+    outline: 2px solid var(--accent-ink);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--accent) 30%, transparent);
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--track) transparent;
+  }
+}
+
+/* 系统开启"减少动态效果"时，位移类动效全部关掉 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

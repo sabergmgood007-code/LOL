@@ -1,0 +1,54 @@
+[workspace]
+resolver = "3"
+members = ["src-tauri", "crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+authors = ["Saber.Gao"]
+publish = false
+
+# 版本号只在这里写一次，各 crate 用 `xxx.workspace = true` 继承。
+[workspace.dependencies]
+# —— 内部 crate ——
+companion-model = { path = "crates/companion-model" }
+companion-storage = { path = "crates/companion-storage" }
+companion-http = { path = "crates/companion-http" }
+companion-watcher = { path = "crates/companion-watcher" }
+companion-lcu = { path = "crates/companion-lcu" }
+companion-live = { path = "crates/companion-live" }
+companion-sgp = { path = "crates/companion-sgp" }
+companion-automation = { path = "crates/companion-automation" }
+companion-analyzer = { path = "crates/companion-analyzer" }
+companion-assets = { path = "crates/companion-assets" }
+companion-voice = { path = "crates/companion-voice" }
+
+# —— 第三方依赖 ——
+async-trait = "0.1"
+base64 = "0.22"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+# 只接受 ring 作为加密提供者：reqwest 0.13 默认的 aws-lc-rs 在 windows-gnu 工具链上编译不过。
+# 两个 TLS 配置（本机自签名 / 公网）都由 companion-http 显式构建后传入，所以这里不带任何内置提供者。
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "system-proxy"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+# 0.39 起要求 Rust 1.95，当前工具链是 1.92，所以钉在 0.38
+sysinfo = { version = "0.38", default-features = false, features = ["system"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+webpki-roots = "0.26"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+# cargo 的 profile 只认 workspace 根上的这一份（子 crate 里写会被忽略并告警）。
+# 说明见 https://tauri.app/concept/size/#cargo-configuration
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
