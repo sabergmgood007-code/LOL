@@ -8,7 +8,10 @@ export interface NavItem {
 
 export const NAV_ITEMS: readonly NavItem[] = [
   { to: '/', label: '首页', icon: 'home' },
-  { to: '/matches', label: '战绩', icon: 'chart' },
-  { to: '/live', label: '局内', icon: 'crosshair' },
-  { to: '/automation', label: '自动化', icon: 'sliders' },
+  { to: '/matches', label: '战绩查询', icon: 'trophy' },
+  { to: '/live', label: '对局分析', icon: 'pulse' },
+  { to: '/champions', label: '英雄数据', icon: 'helmet' },
+  { to: '/runes', label: '符文配置', icon: 'flame' },
+  { to: '/automation', label: '自动工具', icon: 'wrench' },
+  { to: '/settings', label: '系统设置', icon: 'settings' },
 ]

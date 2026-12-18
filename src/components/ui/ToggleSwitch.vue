@@ -3,10 +3,12 @@ import { useId } from 'vue'
 
 const model = defineModel<boolean>({ default: false })
 
-const { label, disabled = false } = defineProps<{
-  /** 开关旁边显示的文字，同时作为无障碍名称 */
+const { label, disabled = false, hideLabel = false } = defineProps<{
+  /** 开关的无障碍名称；未隐藏时也显示在开关旁边 */
   label: string
   disabled?: boolean
+  /** 行内已有标题时只保留开关本体，label 仍作为 aria-label 使用 */
+  hideLabel?: boolean
 }>()
 
 const id = useId()
@@ -27,7 +29,7 @@ const id = useId()
     >
       <span class="toggle-knob" />
     </button>
-    <label class="toggle-label" :for="id">{{ label }}</label>
+    <label v-if="!hideLabel" class="toggle-label" :for="id">{{ label }}</label>
   </div>
 </template>
 
@@ -40,8 +42,9 @@ const id = useId()
 
 .toggle-track {
   position: relative;
-  width: 40px;
-  height: 22px;
+  flex: none;
+  width: 42px;
+  height: 24px;
   padding: 0;
   border: 0;
   border-radius: 999px;
@@ -69,8 +72,8 @@ const id = useId()
   position: absolute;
   top: 3px;
   left: 3px;
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
   background-color: var(--knob);
   box-shadow: 0 1px 3px rgb(0 0 0 / 0.25);

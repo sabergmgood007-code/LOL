@@ -300,6 +300,11 @@ mod tests {
         let settings = AppSettings {
             automation: companion_model::AutomationSettings {
                 auto_accept: true,
+                auto_runes: true,
+                ..Default::default()
+            },
+            mascot: companion_model::MascotSettings {
+                ui_opacity: 87,
                 ..Default::default()
             },
         };

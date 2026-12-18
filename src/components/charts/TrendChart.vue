@@ -14,10 +14,12 @@ const {
   suffix = '',
   min = undefined,
   max = undefined,
+  seriesColors = undefined,
+  signed = false,
 } = defineProps<{
   /** 横轴刻度，与每条曲线的取值一一对应 */
   labels: string[]
-  /** 一条或多条曲线；颜色由主题自动分配 */
+  /** 一条或多条曲线；默认颜色由主题自动分配，可用 colors 覆盖 */
   series: ReadonlyArray<{ name: string; values: number[] }>
   height?: number
   /** 数值保留的小数位 */
@@ -26,34 +28,56 @@ const {
   suffix?: string
   min?: number
   max?: number
+  /** 自定义曲线颜色（已解析的 CSS 颜色值）；不传则使用主题色板 */
+  seriesColors?: string[]
+  /** 正数是否显示 + 号（用于经济差等差值曲线） */
+  signed?: boolean
 }>()
 
 const colors = useChartColors()
 
-const hasData = computed(() => labels.length > 0 && series.some((item) => item.values.length > 0))
+const hasData = computed(
+  () => labels.length > 0 && series.some((item) => item.values.length > 0),
+)
 
 function formatValue(value: number): string {
-  return Number.isFinite(value) ? value.toFixed(decimals) : '—'
+  if (!Number.isFinite(value)) return '—'
+  const body = value.toFixed(decimals)
+  return signed && value > 0 ? `+${body}` : body
 }
 
 const chartOption = computed<EChartsOption>(() => {
   const c = colors.value
-  // 主题里没有专门的图表色板：强调色打头，其余用文字色系兜底，保证三套主题都有对比度
-  const palette = [c.accent, c.accentInk, c.muted]
+  // 主题色板：樱花粉打头，第二条靛蓝，其余用文字色兜底
+  const palette = [c.accent, c.series2, c.muted, c.info]
+  const custom = seriesColors && seriesColors.length > 0 ? seriesColors : null
 
   const lineSeries: LineSeriesOption[] = series.map((item, index) => {
-    const color = palette[index % palette.length] ?? c.accent
+    const fallback = palette[index % palette.length] ?? c.accent
+    const color = custom ? (custom[index % custom.length] ?? fallback) : fallback
     return {
       name: item.name,
       type: 'line',
       data: item.values,
-      smooth: 0.3,
+      smooth: 0.35,
       symbol: 'circle',
       symbolSize: 6,
-      showSymbol: item.values.length <= 12,
-      lineStyle: { color, width: 2 },
+      showSymbol: item.values.length <= 10,
+      lineStyle: { color, width: 2.2 },
       itemStyle: { color },
-      areaStyle: { color: withAlpha(color, 0.1) },
+      areaStyle: {
+        color: {
+          type: 'linear',
+          x: 0,
+          y: 0,
+          x2: 0,
+          y2: 1,
+          colorStops: [
+            { offset: 0, color: withAlpha(color, 0.3) },
+            { offset: 1, color: withAlpha(color, 0.02) },
+          ],
+        },
+      },
       emphasis: { focus: 'series' },
     }
   })
@@ -63,8 +87,8 @@ const chartOption = computed<EChartsOption>(() => {
     grid: {
       left: 4,
       right: 12,
-      top: series.length > 1 ? 34 : 16,
-      bottom: 4,
+      top: series.length > 1 ? 30 : 14,
+      bottom: 2,
       containLabel: true,
     },
     tooltip: {
@@ -82,6 +106,7 @@ const chartOption = computed<EChartsOption>(() => {
             icon: 'roundRect',
             itemWidth: 12,
             itemHeight: 8,
+            itemGap: 14,
             textStyle: { color: c.muted, fontSize: 12 },
           }
         : undefined,
@@ -98,7 +123,8 @@ const chartOption = computed<EChartsOption>(() => {
       min,
       max,
       scale: true,
-      splitLine: { lineStyle: { color: withAlpha(c.line, 1), type: 'dashed' as const } },
+      splitNumber: 4,
+      splitLine: { lineStyle: { color: withAlpha(c.line, 1), type: 'dashed' } },
       axisLabel: {
         color: c.muted,
         fontSize: 11,

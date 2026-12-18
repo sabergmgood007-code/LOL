@@ -9,25 +9,43 @@ declare module 'vue-router' {
 }
 
 const routes: RouteRecordRaw[] = [
-  { path: '/', name: 'home', component: HomeView, meta: { title: '概览' } },
+  { path: '/', name: 'home', component: HomeView, meta: { title: '首页' } },
   {
     path: '/matches',
     name: 'matches',
     // 除首页外的页面按需加载
     component: () => import('@/views/MatchHistoryView.vue'),
-    meta: { title: '战绩' },
+    meta: { title: '战绩查询' },
   },
   {
     path: '/live',
     name: 'live',
     component: () => import('@/views/LiveAnalysisView.vue'),
-    meta: { title: '局内对位' },
+    meta: { title: '对局分析' },
+  },
+  {
+    path: '/champions',
+    name: 'champions',
+    component: () => import('@/views/ChampionsView.vue'),
+    meta: { title: '英雄数据' },
+  },
+  {
+    path: '/runes',
+    name: 'runes',
+    component: () => import('@/views/RunesView.vue'),
+    meta: { title: '符文配置' },
   },
   {
     path: '/automation',
     name: 'automation',
     component: () => import('@/views/AutomationView.vue'),
-    meta: { title: '自动化' },
+    meta: { title: '自动工具' },
+  },
+  {
+    path: '/settings',
+    name: 'settings',
+    component: () => import('@/views/SettingsView.vue'),
+    meta: { title: '系统设置' },
   },
   // 认不出的地址回到首页
   { path: '/:pathMatch(.*)*', redirect: '/' },

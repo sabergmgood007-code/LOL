@@ -137,17 +137,34 @@ impl AppState {
     }
 
     /// 落盘后同步更新内存里的两份副本：设置界面读的那份、自动化引擎读的那份。
-    pub fn save_settings(&self, settings: AppSettings) -> Result<()> {
+    pub fn save_settings(&self, mut settings: AppSettings) -> Result<AppSettings> {
+        settings.mascot.ui_opacity = settings.mascot.ui_opacity.clamp(70, 100);
         self.storage.save_settings(&settings)?;
         self.engine.update_settings(settings.automation.clone());
-        *self.settings.write().unwrap_or_else(|p| p.into_inner()) = settings;
-        Ok(())
+        *self.settings.write().unwrap_or_else(|p| p.into_inner()) = settings.clone();
+        Ok(settings)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_update_clamps_opacity_before_persisting_and_returning() {
+        let storage = Arc::new(Storage::open_in_memory().unwrap());
+        let state = AppState::assemble(storage.clone(), Arc::new(|_| {})).unwrap();
+        for (input, expected) in [(0, 70), (70, 70), (85, 85), (100, 100), (255, 100)] {
+            let mut settings = state.settings();
+            settings.mascot.ui_opacity = input;
+            settings.automation.live_assistant = true;
+            let saved = state.save_settings(settings).unwrap();
+            assert_eq!(saved.mascot.ui_opacity, expected);
+            assert!(saved.automation.live_assistant);
+            assert_eq!(state.settings(), saved);
+            assert_eq!(storage.load_settings().unwrap(), saved);
+        }
+    }
 
     #[test]
     fn setup_assembles_state_without_tokio_runtime() {

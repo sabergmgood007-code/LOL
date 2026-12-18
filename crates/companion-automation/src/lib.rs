@@ -219,6 +219,7 @@ mod tests {
                 champion_ids: vec![103],
                 lock_delay_ms: 0,
             },
+            ..Default::default()
         }));
         let engine = AutomationEngine::new(settings, Arc::new(Failing));
         engine.on_phase_change(&GameflowPhase::ReadyCheck).await;

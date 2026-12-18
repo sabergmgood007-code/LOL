@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 use companion_assets::SyncReport;
 use companion_live::LiveSnapshot;
-use companion_model::{AppEvent, AppSettings, AssetVersion, ClientSnapshot, Result};
+use companion_model::{
+    AppEvent, AppSettings, AssetVersion, ChampionRecord, ClientSnapshot, Result,
+};
 use tauri::State;
 
 use crate::state::AppState;
@@ -61,8 +63,7 @@ pub async fn settings_update(
     state: State<'_, Arc<AppState>>,
     settings: AppSettings,
 ) -> Result<AppSettings> {
-    state.save_settings(settings.clone())?;
-    Ok(settings)
+    state.save_settings(settings)
 }
 
 // —— 静态资源 ——
@@ -70,6 +71,11 @@ pub async fn settings_update(
 #[tauri::command]
 pub async fn assets_get_versions(state: State<'_, Arc<AppState>>) -> Result<Vec<AssetVersion>> {
     state.assets.versions()
+}
+
+#[tauri::command]
+pub async fn assets_list_champions(state: State<'_, Arc<AppState>>) -> Result<Vec<ChampionRecord>> {
+    state.assets.champions()
 }
 
 /// 手动触发一次英雄表同步（启动时后台也会自动同步）。

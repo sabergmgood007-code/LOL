@@ -32,7 +32,9 @@ pub use events::{
 };
 pub use notes::PlayerNote;
 pub use phase::GameflowPhase;
-pub use settings::{AppSettings, AutoPickSettings, AutomationSettings, SETTINGS_KEY};
+pub use settings::{
+    AppSettings, AutoPickSettings, AutomationSettings, MascotSettings, SETTINGS_KEY,
+};
 pub use summoner::{CurrentSummoner, RankedQueue, RankedStats, Tier, queue_type};
 
 /// 当前 Unix 时间戳（毫秒）。事件里的 `changedAt` 用它，由前端转成地时间显示。

@@ -13,6 +13,13 @@ export interface ChartColors {
   accent: string
   accentInk: string
   surfaceStrong: string
+  /** 第二条曲线色（靛蓝系） */
+  series2: string
+  info: string
+  success: string
+  danger: string
+  teamBlue: string
+  teamRed: string
 }
 
 /** 从当前主题的 CSS 变量里取图表配色；切换主题后重新调用即可拿到新配色 */
@@ -26,6 +33,12 @@ export function chartColors(): ChartColors {
     accent: read('--accent'),
     accentInk: read('--accent-ink'),
     surfaceStrong: read('--surface-strong'),
+    series2: read('--chart-2'),
+    info: read('--info'),
+    success: read('--success'),
+    danger: read('--danger'),
+    teamBlue: read('--team-blue'),
+    teamRed: read('--team-red'),
   }
 }
 

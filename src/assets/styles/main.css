@@ -4,75 +4,99 @@
    主题令牌
    所有随主题变化的值都是 <html> 上的自定义属性，切换主题只改 data-theme。
    三套主题都按 WCAG 核算过：正文对比度 ≥ 4.5:1，控件边界 ≥ 3:1。
-   改颜色后请重新核算，脚本思路见 docs/architecture.md。
+   改颜色后请运行 `pnpm check:contrast` 重新核算 45 项阈值。
    ===================================================================== */
 
-/* 樱花粉（默认） */
+/* 樱花粉（默认）：清透浅灰粉底 + 纯白卡片 + 活力樱花粉高亮 */
 :root {
   color-scheme: light;
-  --bg: #faf3f5;
-  --surface: rgb(255 255 255 / 0.68);
+  --bg: #f5f6fa;
+  --surface: rgb(255 255 255 / 0.86);
   --surface-strong: #ffffff;
-  --ink: #34252c;
-  --muted: #6f5a63;
-  --line: rgb(52 37 44 / 0.1);
-  --accent: #d9557f;
-  --accent-ink: #b02f5d;
-  --accent-strong: #b82f5c;
+  --ink: #2a2430;
+  --muted: #625a6d;
+  --line: rgb(42 36 48 / 0.08);
+  --accent: #e8538a;
+  --accent-ink: #c22a66;
+  --accent-strong: #d6336c;
   --on-accent: #ffffff;
-  --success: #1d7a4b;
-  --warn: #8a5600;
-  --danger: #b3261e;
-  --info: #1f5f8b;
-  --track: #93818b;
+  --success: #0b7f55;
+  --warn: #965a00;
+  --danger: #c9264b;
+  --info: #2563eb;
+  --track: #8e84a0;
   --knob: #ffffff;
-  --glow: rgb(217 85 127 / 0.12);
-  --shadow-rgb: 52 37 44;
+  --glow: rgb(232 83 138 / 0.1);
+  --shadow-rgb: 42 36 48;
   --mascot-cloth: #e8749c;
   --mascot-cloth-shade: #cf5a84;
+
+  /* 图表与对位语义色（不参与 45 项正文阈值，只做装饰与色块） */
+  --chart-2: #5b6cf9;
+  --team-blue: #2563eb;
+  --team-red: #db2777;
+  --team-blue-soft: rgb(37 99 235 / 0.1);
+  --team-red-soft: rgb(219 39 119 / 0.1);
+  --gold-soft: rgb(245 158 11 / 0.18);
+
+  /* 面板整体不透明度，由设置里的 UI 透明度滑块（70..100）写入 */
+  --card-opacity: 1;
 }
 
 /* 薄荷青 */
 :root[data-theme='mint'] {
   --bg: #f1f8f5;
-  --surface: rgb(255 255 255 / 0.64);
+  --surface: rgb(255 255 255 / 0.84);
+  --surface-strong: #ffffff;
   --ink: #1b2b28;
-  --muted: #58716b;
-  --line: rgb(27 43 40 / 0.1);
-  --accent: #199c7a;
-  --accent-ink: #0d7458;
-  --accent-strong: #0e7a5e;
-  --info: #1a5f8f;
-  --track: #708c85;
-  --glow: rgb(25 156 122 / 0.12);
+  --muted: #526b65;
+  --line: rgb(27 43 40 / 0.09);
+  --accent: #17a17d;
+  --accent-ink: #0b7357;
+  --accent-strong: #0c7c5f;
+  --info: #2563eb;
+  --track: #78918a;
+  --glow: rgb(23 161 125 / 0.1);
   --shadow-rgb: 27 43 40;
   --mascot-cloth: #34a68a;
   --mascot-cloth-shade: #238a71;
+  --chart-2: #6366f1;
+  --team-blue: #2563eb;
+  --team-red: #db2777;
+  --team-blue-soft: rgb(37 99 235 / 0.1);
+  --team-red-soft: rgb(219 39 119 / 0.1);
+  --gold-soft: rgb(245 158 11 / 0.18);
 }
 
 /* 深色：不用纯黑纯白，边框用半透明白 */
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --bg: #141318;
-  --surface: rgb(38 35 46 / 0.74);
-  --surface-strong: #211f28;
-  --ink: #efe9ee;
-  --muted: #a9a1af;
+  --bg: #121118;
+  --surface: rgb(34 32 44 / 0.86);
+  --surface-strong: #201e2a;
+  --ink: #f0ebf4;
+  --muted: #aba3b6;
   --line: rgb(255 255 255 / 0.09);
-  --accent: #f08fb4;
-  --accent-ink: #f6a9c6;
-  --accent-strong: #f08fb4;
-  --on-accent: #2a0f1a;
-  --success: #6cd6a0;
-  --warn: #f0bb62;
-  --danger: #ff8f85;
-  --info: #86c5f2;
-  --track: #78718a;
-  --knob: #e6e0ea;
-  --glow: rgb(240 143 180 / 0.1);
+  --accent: #f27aa8;
+  --accent-ink: #f7a8c8;
+  --accent-strong: #f27aa8;
+  --on-accent: #2a0d1b;
+  --success: #5fd39e;
+  --warn: #f2bd68;
+  --danger: #ff8c93;
+  --info: #8cc4ff;
+  --track: #7b738d;
+  --knob: #efeaf3;
+  --glow: rgb(242 122 168 / 0.12);
   --shadow-rgb: 0 0 0;
   --mascot-cloth: #7d4f74;
   --mascot-cloth-shade: #633c5c;
+  --chart-2: #8ea2ff;
+  --team-blue: #2563eb;
+  --team-red: #db2777;
+  --team-blue-soft: rgb(59 130 246 / 0.18);
+  --team-red-soft: rgb(219 39 119 / 0.2);
+  --gold-soft: rgb(242 189 104 / 0.18);
 }
 
 /* 把令牌登记进 Tailwind：之后可以用 bg-surface、text-muted、border-line、font-num 等工具类 */
@@ -98,16 +122,17 @@
     system-ui, sans-serif;
   --font-num: 'Bahnschrift', 'Segoe UI Variable Display', 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
 
-  --radius-panel: 14px;
+  --radius-panel: 16px;
 }
 
-/* 毛玻璃面板 */
+/* 毛玻璃面板；--card-opacity 控制整体透明度（设置里的 UI 透明度滑块） */
 @utility panel {
   background-color: var(--surface);
+  background-color: color-mix(in srgb, var(--surface) calc(var(--card-opacity, 1) * 100%), transparent);
   border: 1px solid var(--line);
   border-radius: var(--radius-panel);
-  box-shadow: 0 12px 32px -24px rgb(var(--shadow-rgb) / 0.5);
-  backdrop-filter: blur(18px) saturate(1.3);
+  box-shadow: 0 10px 30px -22px rgb(var(--shadow-rgb) / 0.32);
+  backdrop-filter: blur(18px) saturate(1.25);
 }
 
 /* 区块小标题：全大写必须配正字距 */
@@ -150,6 +175,10 @@
   * {
     scrollbar-width: thin;
     scrollbar-color: var(--track) transparent;
+  }
+
+  img {
+    -webkit-user-drag: none;
   }
 }
 

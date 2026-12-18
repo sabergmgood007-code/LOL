@@ -78,10 +78,23 @@ export interface AutoPickSettings {
 export interface AutomationSettings {
   autoAccept: boolean
   autoPick: AutoPickSettings
+  autoRunes: boolean
+  jungleTimer: boolean
+  autoSendFlashTime: boolean
+  voiceBroadcast: boolean
+  liveAssistant: boolean
+}
+
+export interface MascotSettings {
+  avatarId: string
+  interactionFrequency: 'quiet' | 'normal' | 'active' | (string & {})
+  /** 面板不透明度百分比，70..100，默认 100 */
+  uiOpacity: number
 }
 
 export interface AppSettings {
   automation: AutomationSettings
+  mascot: MascotSettings
 }
 
 export type Side = 'blue' | 'red'
@@ -116,6 +129,12 @@ export interface LiveSnapshot {
   gameMode: string
   teams: TeamSnapshot[]
   players: PlayerSnapshot[]
+}
+
+export interface ChampionRecord {
+  id: number
+  alias: string
+  name: string
 }
 
 export interface AssetVersion {

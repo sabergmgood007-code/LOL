@@ -34,6 +34,7 @@ pub fn run() {
             commands::settings_get,
             commands::settings_update,
             commands::assets_get_versions,
+            commands::assets_list_champions,
             commands::assets_sync_champions,
         ])
         .setup(|app| {

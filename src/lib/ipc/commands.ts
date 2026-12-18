@@ -1,5 +1,12 @@
 import { invoke } from '@tauri-apps/api/core'
-import type { AppSettings, AssetVersion, ClientSnapshot, LiveSnapshot, SyncReport } from '@/types/ipc'
+import type {
+  AppSettings,
+  AssetVersion,
+  ChampionRecord,
+  ClientSnapshot,
+  LiveSnapshot,
+  SyncReport,
+} from '@/types/ipc'
 
 /**
  * 命令名与 Rust 侧 `#[tauri::command]` 的函数名一一对应。
@@ -22,5 +29,6 @@ export const liveCommands = {
 
 export const assetsCommands = {
   versions: () => invoke<AssetVersion[]>('assets_get_versions'),
+  listChampions: () => invoke<ChampionRecord[]>('assets_list_champions'),
   syncChampions: () => invoke<SyncReport>('assets_sync_champions'),
 }

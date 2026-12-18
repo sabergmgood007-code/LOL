@@ -80,6 +80,11 @@ impl AssetManager {
         self.storage.asset_versions()
     }
 
+    /// 仅读取本地英雄表，首次同步前返回空列表。
+    pub fn champions(&self) -> Result<Vec<ChampionRecord>> {
+        self.storage.champions()
+    }
+
     pub fn champion_version(&self) -> Result<Option<String>> {
         self.storage.asset_version(asset_kind::CHAMPION)
     }
@@ -211,6 +216,16 @@ mod tests {
             "Ahri": { "version": "15.24.1", "id": "Ahri", "key": "103", "name": "阿狸", "title": "九尾妖狐", "blurb": "..." }
         }
     }"#;
+
+    #[test]
+    fn champions_reads_local_storage_without_sync() {
+        let storage = Arc::new(Storage::open_in_memory().unwrap());
+        let manager = AssetManager::new(storage.clone(), companion_http::public_client().unwrap());
+        assert!(manager.champions().unwrap().is_empty());
+        let records = parse_champions(SAMPLE).unwrap();
+        storage.replace_champions("15.24.1", &records).unwrap();
+        assert_eq!(manager.champions().unwrap(), records);
+    }
 
     #[test]
     fn parses_champion_json_sorted_by_id() {
