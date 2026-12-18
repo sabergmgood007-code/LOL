@@ -250,11 +250,127 @@ impl Totals {
     }
 }
 
+pub fn detect_premade_groups(team_histories: &[(String, Vec<i64>)]) -> BTreeMap<String, String> {
+    use std::collections::BTreeSet;
+    let mut remaining = BTreeMap::<_, BTreeSet<i64>>::new();
+    for (id, games) in team_histories {
+        remaining.entry(id).or_default().extend(games);
+    }
+    let mut groups = Vec::new();
+    while let Some((first, games)) = remaining.pop_first() {
+        let mut group = vec![first];
+        let mut pending = vec![games];
+        while let Some(ids) = pending.pop() {
+            remaining.retain(|&id, other| {
+                if ids.intersection(other).nth(1).is_none() {
+                    return true;
+                }
+                group.push(id);
+                pending.push(std::mem::take(other));
+                false
+            });
+        }
+        if group.len() > 1 {
+            groups.push(group);
+        }
+    }
+    // pop_first 已按最小 PUUID 排序，稳定排序保留同人数时的顺序。
+    groups.sort_by_key(|g| std::cmp::Reverse(g.len()));
+    let mut result = BTreeMap::new();
+    for (index, group) in groups.into_iter().enumerate() {
+        let label = char::from_u32('A' as u32 + index as u32)
+            .unwrap_or('?')
+            .to_string();
+        for id in group {
+            result.insert(id.clone(), label.clone());
+        }
+    }
+    result
+}
+
+pub fn compute_player_score(a: &PlayerAnalysis) -> (u32, &'static str) {
+    if a.games < 3 {
+        return (0, "样本不足");
+    }
+    let r = a.radar;
+    let radar = (r.offense + r.survival + r.farm + r.vision + r.teamwork + r.consistency) / 6.;
+    let adjustment = match a.current_streak {
+        3.. => 4.,
+        ..=-3 => -4.,
+        _ => 0.,
+    };
+    let score = (a.win_rate * 40. + (a.kda / 5.).clamp(0., 1.) * 35. + radar * 0.25 + adjustment)
+        .round()
+        .clamp(0., 100.) as u32;
+    (
+        score,
+        match score {
+            72.. => "上等马",
+            52.. => "中等马",
+            _ => "下等马",
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// 造一场对局；`t` 是距最早一场的毫秒偏移，越大越新。
+    #[test]
+    fn premade_components() {
+        let player = |id: &str, ids: &[i64]| (id.to_owned(), ids.to_vec());
+        let a = player("a", &[1, 2]);
+        let b = player("b", &[1, 2]);
+        let c = player("c", &[3, 4]);
+        let d = player("d", &[3, 4, 5, 6]);
+        let e = player("e", &[5, 6]);
+        assert!(detect_premade_groups(std::slice::from_ref(&a)).is_empty());
+        assert!(detect_premade_groups(&[a.clone(), player("x", &[1, 1])]).is_empty());
+        let mut team = vec![d, c];
+        assert_eq!(detect_premade_groups(&team).len(), 2);
+        team.extend([b, a]);
+        assert_eq!(
+            detect_premade_groups(&team)
+                .into_values()
+                .collect::<Vec<_>>(),
+            ["A", "A", "B", "B"]
+        );
+        team.push(e);
+        assert_eq!(
+            detect_premade_groups(&team)
+                .into_values()
+                .collect::<Vec<_>>(),
+            ["B", "B", "A", "A", "A"]
+        );
+    }
+    #[test]
+    fn score_boundaries() {
+        let mut a = analyze_player("", None, &[]);
+        a.games = 2;
+        assert_eq!(compute_player_score(&a), (0, "样本不足"));
+        a.games = 3;
+        a.kda = 10.;
+        a.win_rate = 0.425;
+        assert_eq!(compute_player_score(&a), (52, "中等马"));
+        a.current_streak = -3;
+        assert_eq!(compute_player_score(&a), (48, "下等马"));
+        a.win_rate = 0.825;
+        a.current_streak = 2;
+        assert_eq!(compute_player_score(&a), (68, "中等马"));
+        a.current_streak = 3;
+        assert_eq!(compute_player_score(&a), (72, "上等马"));
+        a.win_rate = 1.;
+        a.radar = RadarScores {
+            offense: 100.,
+            survival: 100.,
+            farm: 100.,
+            vision: 100.,
+            teamwork: 100.,
+            consistency: 100.,
+        };
+        assert_eq!(compute_player_score(&a).0, 100);
+    }
     fn game(t: i64, champion_id: i64, win: bool, k: u32, d: u32, a: u32) -> MatchSummaryInput {
         MatchSummaryInput {
             champion_id,

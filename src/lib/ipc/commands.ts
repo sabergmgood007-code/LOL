@@ -7,6 +7,8 @@ import type {
   LiveSnapshot,
   MatchDetail,
   MatchSummary,
+  PlayerNote,
+  ScoutingSnapshot,
   SummonerProfile,
   SyncReport,
 } from '@/types/ipc'
@@ -24,6 +26,8 @@ export const clientCommands = {
   summonerMatches: (params: { puuid?: string | null; begIndex?: number; endIndex?: number }) =>
     invoke<MatchSummary[]>('client_get_summoner_matches', params),
   matchDetail: (gameId: number) => invoke<MatchDetail>('client_get_match_detail', { gameId }),
+  sendChampSelectMessage: (message: string) =>
+    invoke<void>('client_send_champ_select_message', { message }),
 }
 
 export const settingsCommands = {
@@ -33,6 +37,15 @@ export const settingsCommands = {
 
 export const liveCommands = {
   snapshot: () => invoke<LiveSnapshot>('live_get_snapshot'),
+  scouting: () => invoke<ScoutingSnapshot>('live_get_scouting'),
+}
+
+export const notesCommands = {
+  list: () => invoke<PlayerNote[]>('notes_list'),
+  getBatch: (puuids: string[]) => invoke<PlayerNote[]>('notes_get_batch', { puuids }),
+  upsert: (puuid: string, tag: string, note: string) =>
+    invoke<PlayerNote>('notes_upsert', { puuid, tag, note }),
+  delete: (puuid: string) => invoke<void>('notes_delete', { puuid }),
 }
 
 export const assetsCommands = {

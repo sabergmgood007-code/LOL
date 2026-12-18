@@ -20,6 +20,7 @@ pub struct ChampionRecord {
 #[serde(default, rename_all = "camelCase")]
 pub struct ChampSelectPlayer {
     pub cell_id: i64,
+    pub team: Option<i32>,
     pub puuid: Option<String>,
     pub summoner_id: Option<Value>,
     /// 未选时 LCU 给 0 或负数，读取请用 [`ChampSelectPlayer::picked_champion_id`]。

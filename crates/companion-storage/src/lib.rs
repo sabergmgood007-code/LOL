@@ -172,24 +172,54 @@ impl Storage {
         self.query_optional(
             "SELECT puuid, tag, note, updated_at FROM player_notes WHERE puuid = ?1",
             [puuid],
-            |row| {
-                Ok(PlayerNote {
-                    puuid: row.get(0)?,
-                    tag: row.get(1)?,
-                    note: row.get(2)?,
-                    updated_at: row.get(3)?,
-                })
-            },
+            Self::read_note,
         )
     }
-
-    pub fn set_player_note(&self, puuid: &str, tag: &str, note: &str) -> Result<()> {
-        db(self.lock().execute(
-            "INSERT INTO player_notes (puuid, tag, note, updated_at) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(puuid) DO UPDATE SET tag = excluded.tag, note = excluded.note, updated_at = excluded.updated_at",
-            params![puuid, tag, note, now_ms()],
+    fn read_note(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlayerNote> {
+        Ok(PlayerNote {
+            puuid: row.get(0)?,
+            tag: row.get(1)?,
+            note: row.get(2)?,
+            updated_at: row.get(3)?,
+        })
+    }
+    pub fn list_notes(&self) -> Result<Vec<PlayerNote>> {
+        let conn = self.lock();
+        let mut stmt = db(conn.prepare(
+            "SELECT puuid,tag,note,updated_at FROM player_notes ORDER BY updated_at DESC,puuid",
         ))?;
+        db(db(stmt.query_map([], Self::read_note))?.collect())
+    }
+    pub fn get_notes_batch(&self, puuids: &[String]) -> Result<Vec<PlayerNote>> {
+        if puuids.is_empty() {
+            return Ok(vec![]);
+        }
+        let ids = serde_json::to_string(puuids)?;
+        let conn = self.lock();
+        let mut stmt=db(conn.prepare("SELECT puuid,tag,note,updated_at FROM player_notes WHERE puuid IN (SELECT value FROM json_each(?1)) ORDER BY puuid"))?;
+        db(db(stmt.query_map([ids], Self::read_note))?.collect())
+    }
+    pub fn delete_note(&self, puuid: &str) -> Result<()> {
+        db(self
+            .lock()
+            .execute("DELETE FROM player_notes WHERE puuid=?1", [puuid.trim()]))?;
         Ok(())
+    }
+    pub fn set_player_note(&self, puuid: &str, tag: &str, note: &str) -> Result<()> {
+        self.upsert_note(puuid, tag, note).map(drop)
+    }
+    pub fn upsert_note(&self, puuid: &str, tag: &str, note: &str) -> Result<PlayerNote> {
+        let puuid = puuid.trim();
+        if puuid.is_empty() {
+            return Err(Error::Parse("PUUID 不能为空".into()));
+        }
+        db(self.lock().query_row(
+            "INSERT INTO player_notes(puuid,tag,note,updated_at) VALUES (?1,?2,?3,?4)
+ON CONFLICT(puuid) DO UPDATE SET tag=excluded.tag,note=excluded.note,updated_at=excluded.updated_at
+RETURNING puuid,tag,note,updated_at",
+            params![puuid, tag.trim(), note.trim(), now_ms()],
+            Self::read_note,
+        ))
     }
 
     // —— match_cache ——
@@ -356,6 +386,32 @@ mod tests {
         assert_eq!(storage.champion(64).unwrap(), None);
     }
 
+    #[test]
+    fn notes_crud_and_batch() {
+        let db = Storage::open_in_memory().unwrap();
+        assert!(db.upsert_note(" ", "", "").is_err());
+        assert!(db.get_notes_batch(&[]).unwrap().is_empty());
+        db.upsert_note("a", "", "").unwrap();
+        db.upsert_note("b", "", "").unwrap();
+        db.lock()
+            .execute("UPDATE player_notes SET updated_at=0", [])
+            .unwrap();
+        let saved = db.upsert_note(" b ", " 好 ", " 队友 ").unwrap();
+        assert_eq!(
+            (&*saved.puuid, &*saved.tag, &*saved.note),
+            ("b", "好", "队友")
+        );
+        let all = db.list_notes().unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0], saved);
+        assert_eq!(
+            db.get_notes_batch(&["b".into(), "missing".into(), "b".into()])
+                .unwrap(),
+            vec![saved]
+        );
+        db.delete_note("b").unwrap();
+        assert!(db.player_note("b").unwrap().is_none());
+    }
     #[test]
     fn notes_and_match_cache_round_trip() {
         let storage = Storage::open_in_memory().unwrap();

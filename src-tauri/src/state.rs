@@ -6,7 +6,7 @@ use companion_assets::AssetManager;
 use companion_automation::AutomationEngine;
 use companion_lcu::{LcuClient, SharedLcu};
 use companion_live::LiveClient;
-use companion_model::{AppEvent, AppSettings, ClientSnapshot, Error, Result};
+use companion_model::{AppEvent, AppSettings, ClientSnapshot, Error, PlayerNote, Result};
 use companion_storage::Storage;
 use tauri::Emitter;
 use tokio::sync::watch;
@@ -32,6 +32,19 @@ pub struct AppState {
 }
 
 impl AppState {
+    pub fn list_notes(&self) -> Result<Vec<PlayerNote>> {
+        self.storage.list_notes()
+    }
+    pub fn get_notes_batch(&self, puuids: &[String]) -> Result<Vec<PlayerNote>> {
+        self.storage.get_notes_batch(puuids)
+    }
+    pub fn upsert_note(&self, puuid: &str, tag: &str, note: &str) -> Result<PlayerNote> {
+        self.storage.upsert_note(puuid, tag, note)
+    }
+    pub fn delete_note(&self, puuid: &str) -> Result<()> {
+        self.storage.delete_note(puuid)
+    }
+
     /// 由 Tauri 启动流程调用：决定数据目录，并把事件出口接到前端。
     pub fn init(app: &tauri::AppHandle) -> Result<Self, Box<dyn std::error::Error>> {
         use tauri::Manager;

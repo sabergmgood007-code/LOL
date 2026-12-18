@@ -10,6 +10,7 @@
 //! 本 crate 只负责"发请求、收事件"，不负责重连 —— 重连策略集中在 supervisor 里。
 
 pub mod events;
+pub mod gameflow;
 mod history;
 pub mod ws;
 

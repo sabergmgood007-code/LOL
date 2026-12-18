@@ -87,6 +87,11 @@ export const ICON_PATHS = {
   ],
   lock: ['M7 10.5V8a5 5 0 0 1 10 0v2.5', 'M5.8 10.5h12.4v9.2H5.8Z', 'M12 14v2.5'],
   user: ['M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8', 'M4.5 20c.8-3.6 3.7-5.5 7.5-5.5s6.7 1.9 7.5 5.5'],
+  edit: [
+    'M4.5 19.5h3.2L18 9.2a2.1 2.1 0 0 0-3-3L4.5 16.3v3.2Z',
+    'M13.8 7.4l2.8 2.8',
+  ],
+  send: ['M20.5 3.5 3.5 10.2l6.3 2.6 2.6 6.3Z', 'M9.8 12.8 20.5 3.5'],
 } as const
 
 export type IconName = keyof typeof ICON_PATHS

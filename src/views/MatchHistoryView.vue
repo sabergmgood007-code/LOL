@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 
 import mascotAvatar from '@/assets/images/mascot-akari-avatar.png'
@@ -9,6 +9,7 @@ import TrendChart from '@/components/charts/TrendChart.vue'
 import AppIcon from '@/components/icons/AppIcon.vue'
 import PageHeader from '@/components/layout/PageHeader.vue'
 import MatchScoreboard from '@/components/matches/MatchScoreboard.vue'
+import PlayerNoteDialog from '@/components/notes/PlayerNoteDialog.vue'
 import { useChartColors } from '@/composables/useChartColors'
 import {
   championSquareUrl,
@@ -32,6 +33,7 @@ import {
   type MatchCategory,
   type MatchRecord,
 } from '@/lib/matches'
+import { formatNoteAlert, noteSentiment } from '@/lib/notes'
 import { rankLabel, summonerDisplayName } from '@/lib/phase'
 import {
   filterMatches,
@@ -44,8 +46,10 @@ import type { RankedQueue } from '@/types/ipc'
 import { useAssetsStore } from '@/stores/assets'
 import { useClientStore } from '@/stores/client'
 import { useMatchesStore } from '@/stores/matches'
+import { useNotesStore } from '@/stores/notes'
 
 const route = useRoute()
+const router = useRouter()
 
 const colors = useChartColors()
 const compareColors = computed(() => [colors.value.info, colors.value.accent])
@@ -53,6 +57,7 @@ const compareColors = computed(() => [colors.value.info, colors.value.accent])
 const clientStore = useClientStore()
 const matchesStore = useMatchesStore()
 const assetsStore = useAssetsStore()
+const notesStore = useNotesStore()
 
 const { isConnected, summoner } = storeToRefs(clientStore)
 const { championVersion } = storeToRefs(assetsStore)
@@ -87,6 +92,8 @@ const viewedName = computed(() =>
 
 onMounted(() => {
   void matchesStore.ensureLoaded()
+  void notesStore.ensureLoaded()
+  void syncRoutePuuid()
 })
 
 // 客户端连接 / 切换账号（puuid 变化）时自动刷新；断开则回退示例
@@ -95,12 +102,71 @@ watch(
   ([connected]) => {
     if (connected && summoner.value) {
       if (matchesStore.isViewingSelf) void matchesStore.refreshSelf()
+      void syncRoutePuuid()
     } else {
       matchesStore.useDemo()
       resetViewState()
     }
   },
 )
+
+// —— 从备注库 / 对局分析跳转：/matches?puuid=... 自动查看该玩家 ——
+
+const routePuuid = computed(() => {
+  const value = route.query.puuid
+  if (typeof value === 'string') return value.trim()
+  if (Array.isArray(value) && typeof value[0] === 'string') return value[0].trim()
+  return ''
+})
+
+let autoInspectedPuuid: string | null = null
+
+async function syncRoutePuuid() {
+  const target = routePuuid.value
+  if (!target) {
+    autoInspectedPuuid = null
+    return
+  }
+  if (!isConnected.value || lookupLoading.value) return
+  if (autoInspectedPuuid === target) return
+  if (viewedSummoner.value?.puuid === target && !isViewingSelf.value) {
+    autoInspectedPuuid = target
+    return
+  }
+  autoInspectedPuuid = target
+  const ok = await matchesStore.inspectSummonerByPuuid(target)
+  if (!ok) {
+    autoInspectedPuuid = null
+    return
+  }
+  resetViewState()
+}
+
+watch(routePuuid, () => {
+  void syncRoutePuuid()
+})
+
+// —— 当前查看召唤师的本地备注 ——
+
+const noteOpen = ref(false)
+const viewedPuuid = computed(() => viewedSummoner.value?.puuid ?? '')
+const viewedNote = computed(() =>
+  viewedPuuid.value ? notesStore.noteOf(viewedPuuid.value) : null,
+)
+const viewedNoteTone = computed(() => {
+  const note = viewedNote.value
+  return note ? noteSentiment(note.tag || note.note) : 'neutral'
+})
+const viewedNoteTitle = computed(() => {
+  const note = viewedNote.value
+  if (!note) return '点击添加本地备注（仅保存在本机）'
+  return `本地备注：${formatNoteAlert(note)}（点击编辑）`
+})
+const viewedNoteLabel = computed(() => {
+  const note = viewedNote.value
+  if (!note) return '添加备注'
+  return note.tag.trim() || '已备注'
+})
 
 // —— 召唤师查询 ——
 
@@ -131,6 +197,11 @@ function removeRecent(label: string) {
 async function backToSelf() {
   await matchesStore.resetToSelf()
   resetViewState()
+  // 清掉自动查看参数，避免之后从备注库点同一个 PUUID 时路由不变、不会重新触发
+  if (routePuuid.value) {
+    autoInspectedPuuid = null
+    await router.replace({ name: 'matches', query: {} })
+  }
 }
 
 async function inspectPlayer(puuid: string | null) {
@@ -569,6 +640,19 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
           胜率 · {{ summary.wins }}胜 {{ summary.losses }}负 · 平均KDA {{ summaryAvgKdaText }}
         </span>
       </div>
+
+      <button
+        v-if="viewedPuuid"
+        type="button"
+        class="summoner-note-button"
+        :class="[`is-${viewedNoteTone}`, { 'is-marked': !!viewedNote }]"
+        :title="viewedNoteTitle"
+        :aria-label="`${viewedNote ? '编辑' : '添加'} ${viewedName || '当前召唤师'} 的本地备注`"
+        @click="noteOpen = true"
+      >
+        <AppIcon :name="viewedNote ? 'alert' : 'edit'" :size="12" />
+        <span>{{ viewedNoteLabel }}</span>
+      </button>
     </section>
 
     <!-- 本页筛选栏 -->
@@ -971,6 +1055,14 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
         当前页面为示例数据（{{ filteredMatches.length }} / {{ matches.length }} 条），连接客户端并登录后会展示你的真实对局记录与 10 人详情。
       </span>
     </p>
+
+    <PlayerNoteDialog
+      :open="noteOpen"
+      :puuid="viewedPuuid"
+      :player-name="viewedName"
+      :initial-note="viewedNote"
+      @close="noteOpen = false"
+    />
   </div>
 </template>
 
@@ -1298,6 +1390,51 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
   border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
   background-color: color-mix(in srgb, var(--accent) 9%, transparent);
   color: var(--accent-ink);
+}
+
+.summoner-note-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 5px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background-color: var(--surface-strong);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--ink);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease,
+    color 150ms ease;
+}
+
+.summoner-note-button:hover {
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.summoner-note-button.is-marked {
+  border-color: color-mix(in srgb, var(--info) 36%, var(--line));
+  background-color: color-mix(in srgb, var(--info) 9%, transparent);
+  color: var(--info);
+}
+
+.summoner-note-button.is-danger {
+  border-color: color-mix(in srgb, var(--danger) 38%, var(--line));
+  background-color: color-mix(in srgb, var(--danger) 9%, transparent);
+  color: var(--danger);
+}
+
+.summoner-note-button.is-positive {
+  border-color: color-mix(in srgb, var(--success) 38%, var(--line));
+  background-color: color-mix(in srgb, var(--success) 9%, transparent);
+  color: var(--success);
 }
 
 .summoner-summary {

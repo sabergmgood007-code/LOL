@@ -19,7 +19,8 @@ pub mod settings;
 pub mod summoner;
 
 pub use analysis::{
-    ChampionPick, MatchSummaryInput, PlayerAnalysis, PlayerTag, RadarScores, TagKind, TeamAnalysis,
+    ChampionPick, MatchSummaryInput, PlayerAnalysis, PlayerTag, RadarScores, ScoutedPlayer,
+    ScoutingSnapshot, TagKind, TeamAnalysis,
 };
 pub use assets::{AssetVersion, asset_kind};
 pub use champion::{ChampSelectPlayer, ChampSelectSession, ChampSelectTimer, ChampionRecord};

@@ -242,6 +242,75 @@ export interface SummonerProfile {
   ranked: RankedStats | null
 }
 
+/** 玩家本地备注（与 Rust `companion-model::PlayerNote` 一致） */
+export interface PlayerNote {
+  puuid: string
+  tag: string
+  note: string
+  updatedAt: number
+}
+
+export type TagKind = 'hot_streak' | 'losing_streak' | 'one_trick' | 'aggressive' | 'steady'
+
+export interface PlayerTag {
+  kind: TagKind
+  championId?: number
+}
+
+export interface ChampionPick {
+  championId: number
+  games: number
+  wins: number
+}
+
+export interface PlayerAnalysis {
+  puuid: string
+  displayName: string | null
+  games: number
+  wins: number
+  winRate: number
+  kda: number
+  currentStreak: number
+  tags: PlayerTag[]
+  championPicks: ChampionPick[]
+  radar: {
+    offense: number
+    survival: number
+    farm: number
+    vision: number
+    teamwork: number
+    consistency: number
+  }
+  recentResults: boolean[]
+}
+
+export interface ScoutedPlayer {
+  puuid: string
+  summonerName: string
+  profileIconId: number
+  side: 'blue' | 'red'
+  championId: number
+  assignedPosition: string | null
+  isSelf: boolean
+  ranked: RankedStats | null
+  analysis: PlayerAnalysis
+  score: number
+  tierLabel: string
+  premadeGroup: string | null
+  note: PlayerNote | null
+  historyUnavailable: boolean
+}
+
+export interface ScoutingSnapshot {
+  stage: 'champ_select' | 'in_game' | 'idle'
+  queueId: number
+  gameMode: string
+  selfSide: 'blue' | 'red'
+  blueTeam: ScoutedPlayer[]
+  redTeam: ScoutedPlayer[]
+  computedInMs: number
+}
+
 /** 与 Rust `companion_model::Error::code()` 保持一致；未知错误码按 INTERNAL_ERROR 兜底。 */
 export type ErrorCode =
   | 'CLIENT_NOT_RUNNING'

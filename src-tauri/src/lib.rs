@@ -5,6 +5,7 @@
 
 mod commands;
 mod logging;
+mod scouting;
 mod snapshot;
 mod state;
 mod supervisor;
@@ -35,6 +36,12 @@ pub fn run() {
             commands::client_get_match_detail,
             commands::client_accept_ready_check,
             commands::live_get_snapshot,
+commands::live_get_scouting,commands::client_send_champ_select_message,
+commands::notes_list,
+commands::notes_get_batch,
+commands::notes_upsert,
+commands::notes_delete,
+
             commands::settings_get,
             commands::settings_update,
             commands::assets_get_versions,

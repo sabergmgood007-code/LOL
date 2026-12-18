@@ -1,5 +1,6 @@
 //! 分析与打标引擎的数据结构。规则本身在 `companion-analyzer` 里实现。
 
+use crate::{PlayerNote, RankedStats};
 use serde::{Deserialize, Serialize};
 
 /// 单场对局的最小输入。
@@ -112,5 +113,36 @@ pub struct TeamAnalysis {
     pub enemies: Vec<PlayerAnalysis>,
     /// 战绩没取到的玩家 PUUID（接口报错或超时），前端据此提示"数据不完整"。
     pub unavailable: Vec<String>,
+    pub computed_in_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScoutedPlayer {
+    pub puuid: String,
+    pub summoner_name: String,
+    pub profile_icon_id: u64,
+    pub side: String, // "blue" | "red"
+    pub champion_id: i64,
+    pub assigned_position: Option<String>,
+    pub is_self: bool,
+    pub ranked: Option<RankedStats>,
+    pub analysis: PlayerAnalysis,
+    pub score: u32,
+    pub tier_label: String,
+    pub premade_group: Option<String>,
+    pub note: Option<PlayerNote>,
+    pub history_unavailable: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScoutingSnapshot {
+    pub stage: String, // "champ_select" | "in_game" | "idle"
+    pub queue_id: i32,
+    pub game_mode: String,
+    pub self_side: String, // "blue" | "red"
+    pub blue_team: Vec<ScoutedPlayer>,
+    pub red_team: Vec<ScoutedPlayer>,
     pub computed_in_ms: u64,
 }

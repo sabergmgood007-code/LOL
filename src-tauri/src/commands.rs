@@ -9,12 +9,56 @@ use std::sync::Arc;
 use companion_assets::SyncReport;
 use companion_live::LiveSnapshot;
 use companion_model::{
-    AppEvent, AppSettings, AssetVersion, ChampionRecord, ClientSnapshot, MatchDetail, MatchSummary,
-    Result, SummonerProfile,
+    AppEvent, AppSettings, AssetVersion, ChampionRecord, ClientSnapshot, Error, MatchDetail,
+    MatchSummary, PlayerNote, Result, ScoutingSnapshot, SummonerProfile,
 };
 use tauri::State;
 
 use crate::state::AppState;
+
+#[tauri::command]
+pub async fn notes_list(state: State<'_, Arc<AppState>>) -> Result<Vec<PlayerNote>> {
+    state.list_notes()
+}
+#[tauri::command]
+pub async fn notes_get_batch(
+    state: State<'_, Arc<AppState>>,
+    puuids: Vec<String>,
+) -> Result<Vec<PlayerNote>> {
+    state.get_notes_batch(&puuids)
+}
+#[tauri::command]
+pub async fn notes_upsert(
+    state: State<'_, Arc<AppState>>,
+    puuid: String,
+    tag: String,
+    note: String,
+) -> Result<PlayerNote> {
+    state.upsert_note(&puuid, &tag, &note)
+}
+#[tauri::command]
+pub async fn notes_delete(state: State<'_, Arc<AppState>>, puuid: String) -> Result<()> {
+    state.delete_note(&puuid)
+}
+
+#[tauri::command]
+pub async fn live_get_scouting(state: State<'_, Arc<AppState>>) -> Result<ScoutingSnapshot> {
+    crate::scouting::snapshot(&state).await
+}
+
+#[tauri::command]
+pub async fn client_send_champ_select_message(
+    state: State<'_, Arc<AppState>>,
+    message: String,
+) -> Result<()> {
+    if message.trim().is_empty() {
+        return Err(Error::Parse("消息不能为空".into()));
+    }
+    state
+        .current_lcu()?
+        .send_champ_select_message(&message)
+        .await
+}
 
 // —— 客户端 ——
 

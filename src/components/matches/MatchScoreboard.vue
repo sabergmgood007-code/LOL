@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 
 import AppIcon from '@/components/icons/AppIcon.vue'
+import PlayerNoteDialog from '@/components/notes/PlayerNoteDialog.vue'
 import {
   championSquareUrl,
   handleImageError,
@@ -18,8 +19,15 @@ import {
   participantDisplayName,
   type MatchBadge,
 } from '@/lib/matches'
+import { formatNoteAlert, noteSentiment, type NoteSentiment } from '@/lib/notes'
 import { useAssetsStore } from '@/stores/assets'
-import type { MatchDetail, MatchParticipantDetail, MatchTeamDetail } from '@/types/ipc'
+import { useNotesStore } from '@/stores/notes'
+import type {
+  MatchDetail,
+  MatchParticipantDetail,
+  MatchTeamDetail,
+  PlayerNote,
+} from '@/types/ipc'
 
 const {
   detail = null,
@@ -49,6 +57,22 @@ const emit = defineEmits<{
 }>()
 
 const assetsStore = useAssetsStore()
+const notesStore = useNotesStore()
+
+onMounted(() => {
+  void notesStore.ensureLoaded()
+})
+
+const noteTarget = ref<{ puuid: string; name: string; note: PlayerNote | null } | null>(null)
+
+function openNote(row: ScoreboardRow) {
+  if (!row.participant.puuid) return
+  noteTarget.value = {
+    puuid: row.participant.puuid,
+    name: row.displayName,
+    note: row.note,
+  }
+}
 
 function championInfo(championId: number): { alias: string; name: string } {
   const found =
@@ -97,6 +121,9 @@ interface ScoreboardRow {
   items: number[]
   damageSharePct: number
   killParticipation: number
+  note: PlayerNote | null
+  noteTone: NoteSentiment
+  noteSummary: string
 }
 
 interface ScoreboardTeam {
@@ -161,6 +188,7 @@ const teamBlocks = computed<ScoreboardTeam[]>(() => {
       inhibitorKills: effective.inhibitorKills,
       rows: participants.map((participant) => {
         const info = championInfo(participant.championId)
+        const note = participant.puuid ? notesStore.noteOf(participant.puuid) : null
         return {
           participant,
           alias: info.alias,
@@ -171,6 +199,9 @@ const teamBlocks = computed<ScoreboardTeam[]>(() => {
           items: normalizeItems(participant.items),
           damageSharePct: Math.min(100, Math.max(0, participant.damageShare)),
           killParticipation: Math.min(100, Math.max(0, participant.killParticipation)),
+          note,
+          noteTone: note ? noteSentiment(note.tag) : 'neutral',
+          noteSummary: note ? formatNoteAlert(note) : '',
         }
       }),
     }
@@ -285,6 +316,36 @@ const teamBlocks = computed<ScoreboardTeam[]>(() => {
                   <span v-if="row.isSelf" class="sb-self-tag">当前</span>
                   <span v-if="row.badge === 'MVP'" class="mvp-pill">MVP</span>
                   <span v-else-if="row.badge === 'SVP'" class="svp-pill">SVP</span>
+                  <span
+                    v-if="row.note"
+                    class="sb-note-badge"
+                    :class="`is-${row.noteTone}`"
+                    :title="row.noteSummary"
+                  >
+                    <AppIcon
+                      :name="
+                        row.noteTone === 'danger'
+                          ? 'alert'
+                          : row.noteTone === 'positive'
+                            ? 'check'
+                            : 'user'
+                      "
+                      :size="9"
+                    />
+                    <span>{{ row.note.tag.trim() || '已备注' }}</span>
+                  </span>
+                  <button
+                    v-if="row.participant.puuid"
+                    type="button"
+                    class="sb-note-button"
+                    :class="{ 'is-marked': !!row.note }"
+                    :title="row.note ? '编辑玩家备注' : '添加玩家备注'"
+                    :aria-label="`${row.note ? '编辑' : '添加'} ${row.displayName} 的玩家备注`"
+                    @click.stop="openNote(row)"
+                  >
+                    <AppIcon name="edit" :size="10" />
+                    <span>{{ row.note ? '已标记' : '备注' }}</span>
+                  </button>
                 </span>
               </span>
 
@@ -338,9 +399,19 @@ const teamBlocks = computed<ScoreboardTeam[]>(() => {
 
       <p class="sb-hint">
         <AppIcon name="info" :size="12" />
-        <span>点击其他召唤师名可直接查看对方战绩；当前查看的玩家带「当前」标识并高亮。</span>
+        <span>
+          点击其他召唤师名可直接查看对方战绩；点击「备注」标记避坑或大腿，下次遇到会自动高亮提醒。
+        </span>
       </p>
     </template>
+
+    <PlayerNoteDialog
+      :open="!!noteTarget"
+      :puuid="noteTarget?.puuid ?? ''"
+      :player-name="noteTarget?.name ?? ''"
+      :initial-note="noteTarget?.note ?? null"
+      @close="noteTarget = null"
+    />
   </section>
 </template>
 
@@ -659,6 +730,85 @@ const teamBlocks = computed<ScoreboardTeam[]>(() => {
   border: 1px solid color-mix(in srgb, var(--info) 34%, transparent);
   background-color: color-mix(in srgb, var(--info) 12%, transparent);
   color: var(--info);
+}
+
+.sb-note-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 96px;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1.65;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sb-note-badge > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sb-note-badge > svg {
+  flex: none;
+}
+
+.sb-note-badge.is-danger {
+  border-color: color-mix(in srgb, var(--danger) 42%, transparent);
+  background-color: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+}
+
+.sb-note-badge.is-positive {
+  border-color: color-mix(in srgb, var(--success) 42%, transparent);
+  background-color: color-mix(in srgb, var(--success) 12%, transparent);
+  color: var(--success);
+}
+
+.sb-note-badge.is-neutral {
+  border-color: color-mix(in srgb, var(--info) 36%, transparent);
+  background-color: color-mix(in srgb, var(--info) 10%, transparent);
+  color: var(--info);
+}
+
+.sb-note-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background-color: transparent;
+  font: inherit;
+  font-size: 9px;
+  font-weight: 500;
+  line-height: 1.6;
+  color: var(--muted);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease,
+    color 150ms ease;
+}
+
+.sb-note-button:hover {
+  border-color: var(--accent);
+  background-color: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--accent-ink);
+}
+
+.sb-note-button.is-marked {
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
+  background-color: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent-ink);
+  font-weight: 600;
 }
 
 .sb-kda {
