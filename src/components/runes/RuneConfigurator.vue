@@ -3,7 +3,13 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 
 import AppIcon from '@/components/icons/AppIcon.vue'
-import { championSquareUrl, itemIconUrl, spellIconUrl } from '@/lib/assets'
+import {
+  championSquareUrl,
+  handleImageError,
+  itemIconFallbackUrl,
+  itemIconUrl,
+  spellIconUrl,
+} from '@/lib/assets'
 import { FALLBACK_CHAMPIONS, itemName, spellName } from '@/lib/demo'
 import {
   RUNE_BUILDS,
@@ -21,6 +27,7 @@ const {
   champions,
   loading: championsLoading,
   usingFallback,
+  championVersion,
 } = storeToRefs(assetsStore)
 
 onMounted(() => {
@@ -359,6 +366,7 @@ onBeforeUnmount(() => {
               width="34"
               height="34"
               loading="lazy"
+              @error="handleImageError($event)"
             />
           </span>
         </div>
@@ -397,11 +405,13 @@ onBeforeUnmount(() => {
           :title="itemName(itemId)"
         >
           <img
-            :src="itemIconUrl(itemId)"
+            :src="itemIconUrl(itemId, championVersion)"
+            :data-fallback="itemIconFallbackUrl(itemId)"
             :alt="itemName(itemId)"
             width="32"
             height="32"
             loading="lazy"
+            @error="handleImageError($event)"
           />
         </li>
       </ul>

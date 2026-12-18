@@ -151,6 +151,32 @@ export interface SyncReport {
   updated: boolean
 }
 
+/** LCU 真实战绩摘要（`client_get_match_history` 返回），与 Rust `companion-model` 的 camelCase 字段一致 */
+export interface MatchSummary {
+  gameId: number
+  gameCreation: number
+  gameDurationSecs: number
+  queueId: number
+  gameMode: string
+  mapId: number
+  championId: number
+  spell1Id: number
+  spell2Id: number
+  win: boolean
+  kills: number
+  deaths: number
+  assists: number
+  cs: number
+  goldEarned: number
+  damageDealtToChampions: number
+  damageTaken: number
+  visionScore: number
+  ccTimeSecs: number
+  items: number[]
+  perkPrimaryStyle: number
+  perkSubStyle: number
+}
+
 /** 与 Rust `companion_model::Error::code()` 保持一致；未知错误码按 INTERNAL_ERROR 兜底。 */
 export type ErrorCode =
   | 'CLIENT_NOT_RUNNING'

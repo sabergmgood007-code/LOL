@@ -2,15 +2,17 @@
 import { computed, onMounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 
+import mascotAvatar from '@/assets/images/mascot-akari-avatar.png'
 import ClientStatusPanel from '@/components/home/ClientStatusPanel.vue'
 import AppIcon from '@/components/icons/AppIcon.vue'
 import PageHeader from '@/components/layout/PageHeader.vue'
 import MascotPreferences from '@/components/settings/MascotPreferences.vue'
-import { profileIconUrl } from '@/lib/assets'
+import { profileIconFallbackUrl, profileIconUrl } from '@/lib/assets'
 import { rankLabel, summonerDisplayName } from '@/lib/phase'
 import { THEMES, type ThemeId } from '@/lib/theme'
 import { useAssetsStore } from '@/stores/assets'
 import { useClientStore } from '@/stores/client'
+import { useMatchesStore } from '@/stores/matches'
 import { useThemeStore } from '@/stores/theme'
 import type { ClientStatus } from '@/types/ipc'
 
@@ -18,7 +20,18 @@ const themeStore = useThemeStore()
 const { theme } = storeToRefs(themeStore)
 
 const clientStore = useClientStore()
-const { status, port, phaseText, summoner, soloRank, isConnected, error } = storeToRefs(clientStore)
+const matchesStore = useMatchesStore()
+const {
+  status,
+  port,
+  phaseText,
+  summoner,
+  primaryRank,
+  primaryRankLabel,
+  primaryRankIsFlexFallback,
+  isConnected,
+  error,
+} = storeToRefs(clientStore)
 
 // —— 客户端诊断 ——
 
@@ -33,17 +46,24 @@ const summonerName = computed(() =>
   isConnected.value && summoner.value ? summonerDisplayName(summoner.value) : '未连接',
 )
 const summonerLevel = computed(() => summoner.value?.summonerLevel ?? 0)
-const rankText = computed(() => rankLabel(soloRank.value))
-const avatarUrl = computed(() =>
-  isConnected.value && summoner.value ? profileIconUrl(summoner.value) : '',
-)
+const rankText = computed(() => {
+  const queue = primaryRank.value
+  const label = rankLabel(queue)
+  if (!queue || !label) return null
+  // 单双排未定级而回退显示灵活排位时，标注队列名
+  if (primaryRankIsFlexFallback.value && primaryRankLabel.value) {
+    return `${primaryRankLabel.value} · ${label}`
+  }
+  return label
+})
 
 const refreshing = ref(false)
 async function refreshClient() {
   if (refreshing.value) return
   refreshing.value = true
   try {
-    await clientStore.refresh()
+    // 同时刷新客户端状态与真实战绩，保证回到首页/战绩页时数据一致
+    await Promise.all([clientStore.refresh(), matchesStore.refresh()])
   } finally {
     refreshing.value = false
   }
@@ -76,6 +96,17 @@ const {
 onMounted(() => {
   void assetsStore.loadChampions()
   void assetsStore.loadVersions()
+})
+
+const avatarInfo = computed(() => {
+  if (!isConnected.value || !summoner.value) {
+    return { src: '', fallback: '', placeholder: mascotAvatar }
+  }
+  return {
+    src: profileIconUrl(summoner.value, championVersion.value ?? undefined),
+    fallback: profileIconFallbackUrl(summoner.value),
+    placeholder: mascotAvatar,
+  }
 })
 
 const ASSET_KIND_LABELS: Record<string, string> = {
@@ -193,9 +224,11 @@ const dataPaths = [
             :summoner-name="summonerName"
             :summoner-level="summonerLevel"
             :rank-text="rankText"
-            :avatar-url="avatarUrl"
+            :avatar-url="avatarInfo.src"
+            :avatar-fallback-url="avatarInfo.fallback"
+            :avatar-placeholder-url="avatarInfo.placeholder"
             :error="error"
-            @refresh="clientStore.refresh"
+            @refresh="refreshClient"
           />
 
           <section class="panel diag-meta" aria-label="客户端连接诊断">

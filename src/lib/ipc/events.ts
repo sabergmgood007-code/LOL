@@ -1,10 +1,16 @@
 import { listen, type Event, type UnlistenFn } from '@tauri-apps/api/event'
-import type { ClientStatusEvent, CurrentSummoner, GameflowPhaseEvent } from '@/types/ipc'
+import type {
+  ClientStatusEvent,
+  CurrentSummoner,
+  GameflowPhaseEvent,
+  RankedStats,
+} from '@/types/ipc'
 
 /** 事件名与 Rust 侧 `companion_model::events` 的常量一一对应。 */
 export const EVT_CLIENT_STATUS = 'client://status'
 export const EVT_GAMEFLOW_PHASE = 'client://gameflow-phase'
 export const EVT_SUMMONER = 'client://summoner'
+export const EVT_CLIENT_RANKED = 'client:ranked'
 
 export type EventHandler<T> = (payload: T) => void
 
@@ -16,4 +22,6 @@ export const clientEvents = {
   status: (handler: EventHandler<ClientStatusEvent>) => subscribe(EVT_CLIENT_STATUS, handler),
   phase: (handler: EventHandler<GameflowPhaseEvent>) => subscribe(EVT_GAMEFLOW_PHASE, handler),
   summoner: (handler: EventHandler<CurrentSummoner>) => subscribe(EVT_SUMMONER, handler),
+  ranked: (handler: (ranked: RankedStats) => void) =>
+    listen<RankedStats>(EVT_CLIENT_RANKED, (event) => handler(event.payload)),
 }

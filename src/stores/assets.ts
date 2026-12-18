@@ -91,6 +91,10 @@ export const useAssetsStore = defineStore('assets', () => {
     return champions.value.find((item) => item.alias.toLowerCase() === target)
   }
 
+  function findChampionById(championId: number): ChampionRecord | undefined {
+    return champions.value.find((item) => item.id === championId)
+  }
+
   function championName(alias: string): string {
     return findChampion(alias)?.name ?? alias
   }
@@ -109,6 +113,7 @@ export const useAssetsStore = defineStore('assets', () => {
     loadVersions,
     syncChampions,
     findChampion,
+    findChampionById,
     championName,
   }
 })

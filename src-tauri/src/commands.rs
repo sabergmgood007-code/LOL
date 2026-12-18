@@ -9,7 +9,7 @@ use std::sync::Arc;
 use companion_assets::SyncReport;
 use companion_live::LiveSnapshot;
 use companion_model::{
-    AppEvent, AppSettings, AssetVersion, ChampionRecord, ClientSnapshot, Result,
+    AppEvent, AppSettings, AssetVersion, ChampionRecord, ClientSnapshot, MatchSummary, Result,
 };
 use tauri::State;
 
@@ -31,10 +31,22 @@ pub async fn client_refresh(state: State<'_, Arc<AppState>>) -> Result<ClientSna
     let summoner = lcu.current_summoner().await?;
     let ranked = lcu.current_ranked_stats().await?;
 
-    state.set_ranked(ranked);
     state.emit(AppEvent::summoner(summoner));
+    state.emit(AppEvent::ranked(ranked));
     state.emit(AppEvent::phase(phase));
     Ok(state.snapshot())
+}
+
+#[tauri::command]
+pub async fn client_get_match_history(
+    state: State<'_, Arc<AppState>>,
+    count: Option<u32>,
+) -> Result<Vec<MatchSummary>> {
+    let count = count.unwrap_or(20).clamp(1, 40);
+    state
+        .current_lcu()?
+        .current_summoner_matches(0, count - 1)
+        .await
 }
 
 /// 手动接受对局（界面上的"接受"按钮）。

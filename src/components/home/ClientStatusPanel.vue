@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AppIcon from '@/components/icons/AppIcon.vue'
+import { handleImageError } from '@/lib/assets'
 import type { ClientStatus } from '@/types/ipc'
 
 const {
@@ -9,6 +10,8 @@ const {
   summonerLevel,
   rankText,
   avatarUrl,
+  avatarFallbackUrl = '',
+  avatarPlaceholderUrl = '',
   error,
 } = defineProps<{
   status: ClientStatus
@@ -17,6 +20,10 @@ const {
   summonerLevel: number
   rankText: string | null
   avatarUrl: string
+  /** 头像主地址失败后的二级回退（腾讯 CDN） */
+  avatarFallbackUrl?: string
+  /** 二级回退也失败时的占位图（看板娘头像） */
+  avatarPlaceholderUrl?: string
   /** 最近一次操作失败的提示 */
   error: string | null
 }>()
@@ -44,7 +51,16 @@ const HINTS_TITLE: Record<ClientStatus, string> = {
   <section class="status panel" aria-label="客户端状态">
     <div class="status-body">
       <template v-if="status === 'connected'">
-        <img v-if="avatarUrl" class="status-avatar" :src="avatarUrl" alt="" width="52" height="52" />
+        <img
+          v-if="avatarUrl"
+          class="status-avatar"
+          :src="avatarUrl"
+          :data-fallback="avatarFallbackUrl"
+          alt=""
+          width="52"
+          height="52"
+          @error="handleImageError($event, avatarPlaceholderUrl)"
+        />
         <div class="status-identity">
           <h2 class="status-name">{{ summonerName }}</h2>
           <p class="status-meta">

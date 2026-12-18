@@ -43,7 +43,19 @@ impl Snapshot {
             }
             AppEvent::Phase(e) if self.phase.as_ref() == Some(&e.phase) => return false,
             AppEvent::Phase(e) => self.phase = Some(e.phase.clone()),
-            AppEvent::Summoner(s) => self.summoner = Some(s.clone()),
+            AppEvent::Summoner(s) => {
+                // 登录前也可能拿到空段位响应，首次确认身份后需要重新拉取。
+                if self
+                    .summoner
+                    .as_ref()
+                    .is_none_or(|old| !old.same_account(s))
+                {
+                    self.ranked = None;
+                }
+                self.summoner = Some(s.clone());
+            }
+            AppEvent::Ranked(r) if self.ranked.as_ref() == Some(r) => return false,
+            AppEvent::Ranked(r) => self.ranked = Some(r.clone()),
         }
         true
     }

@@ -25,6 +25,23 @@ pub struct CurrentSummoner {
 }
 
 impl CurrentSummoner {
+    /// 优先使用稳定标识，避免头像或经验变化触发换号。
+    pub fn same_account(&self, other: &Self) -> bool {
+        if let (Some(a), Some(b)) = (&self.puuid, &other.puuid)
+            && !a.is_empty()
+            && !b.is_empty()
+        {
+            return a == b;
+        }
+        if let (Some(a), Some(b)) = (&self.summoner_id, &other.summoner_id) {
+            return a == b;
+        }
+        if let (Some(a), Some(b)) = (&self.account_id, &other.account_id) {
+            return a == b;
+        }
+        self.effective_name() == other.effective_name()
+    }
+
     /// 展示名：优先 `gameName#tagLine`（新架构大区），否则退回 `displayName`（国服）。
     pub fn effective_name(&self) -> Cow<'_, str> {
         match (&self.game_name, &self.tag_line) {
@@ -94,9 +111,41 @@ impl RankedQueue {
 
 /// `/lol-ranked/v1/current-ranked-stats`。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(try_from = "RankedResponse", rename_all = "camelCase")]
 pub struct RankedStats {
     pub queue_map: Vec<RankedQueue>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RankedResponse {
+    #[serde(default)]
+    queues: Vec<RankedQueue>,
+    queue_map: Option<Value>,
+}
+
+impl TryFrom<RankedResponse> for RankedStats {
+    type Error = serde_json::Error;
+
+    fn try_from(raw: RankedResponse) -> Result<Self, Self::Error> {
+        let mut queues = raw.queues;
+        if queues.is_empty() {
+            queues = match raw.queue_map {
+                Some(Value::Object(map)) => map
+                    .into_values()
+                    .map(serde_json::from_value)
+                    .collect::<Result<_, _>>()?,
+                Some(value) => serde_json::from_value(value)?,
+                None => Vec::new(),
+            };
+        }
+        for queue in &mut queues {
+            if matches!(queue.division.as_deref(), Some("NA" | "")) {
+                queue.division = None;
+            }
+        }
+        Ok(Self { queue_map: queues })
+    }
 }
 
 impl RankedStats {
@@ -127,6 +176,34 @@ mod tests {
         .unwrap();
         assert_eq!(s.effective_name(), "Summoner#EUW");
         assert_eq!(s.profile_icon_id, 0);
+    }
+
+    #[test]
+    fn ranked_prefers_lcu_queues_and_emits_only_an_array() {
+        let stats: RankedStats = serde_json::from_value(serde_json::json!({
+            "queues":[
+                {"queueType":"RANKED_SOLO_5x5","tier":"EMERALD","division":"IV","leaguePoints":81,"wins":302,"losses":291},
+                {"queueType":"JADE_RANKED_SOLO_5x5","tier":"","division":"NA"}
+            ],
+            "queueMap":{"RANKED_SOLO_5x5":{"leaguePoints":0}}
+        })).unwrap();
+        let solo = stats.queue(queue_type::SOLO_DUO).unwrap();
+        assert_eq!((solo.league_points, solo.wins, solo.losses), (81, 302, 291));
+        assert_eq!(solo.division.as_deref(), Some("IV"));
+        assert_eq!(stats.queue_map[1].division, None);
+        let json = serde_json::to_value(&stats).unwrap();
+        assert!(json.get("queues").is_none());
+        assert!(json["queueMap"].is_array());
+        assert_eq!(serde_json::from_value::<RankedStats>(json).unwrap(), stats);
+    }
+
+    #[test]
+    fn ranked_reads_map_when_queues_empty() {
+        let stats: RankedStats = serde_json::from_str(
+            r#"{"queues":[],"queueMap":{"A":{"queueType":"A","division":""}}}"#,
+        )
+        .unwrap();
+        assert_eq!(stats.queue("A").unwrap().division, None);
     }
 
     #[test]

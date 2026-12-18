@@ -19,6 +19,7 @@ use crate::state::AppState;
 
 /// 连接断开后的重试间隔
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
+const PROFILE_RETRY: Duration = Duration::from_secs(3);
 /// WebSocket 之外再定时核对一次阶段，防止丢事件造成状态漂移
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(15);
 
@@ -114,18 +115,50 @@ async fn bootstrap(
 ) {
     let lcu = &connection.lcu;
 
-    match lcu.current_summoner().await {
-        Ok(summoner) => state.emit(AppEvent::summoner(summoner)),
-        Err(e) => tracing::warn!(error = %e, "failed to load current summoner"),
-    }
-    match lcu.current_ranked_stats().await {
-        Ok(ranked) => state.set_ranked(ranked),
-        Err(e) => tracing::debug!(error = %e, "failed to load ranked stats"),
-    }
+    complete_profile(state, lcu).await;
     match lcu.gameflow_phase().await {
         Ok(phase) => publish_phase(state, lcu, phase, last_phase).await,
         Err(e) => tracing::warn!(error = %e, "failed to load gameflow phase"),
     }
+}
+
+async fn complete_profile(state: &AppState, lcu: &Arc<LcuClient>) {
+    if state.snapshot().summoner.is_none() {
+        match lcu.current_summoner().await {
+            Ok(summoner) if state.snapshot().summoner.is_none() => {
+                state.emit(AppEvent::summoner(summoner))
+            }
+            Ok(_) => (),
+            Err(e) => tracing::warn!(error = %e, "failed to load current summoner"),
+        }
+    }
+    if state.snapshot().ranked.is_none() {
+        refresh_ranked(state, lcu).await;
+    }
+}
+
+async fn refresh_ranked(state: &AppState, lcu: &Arc<LcuClient>) {
+    let before = state.snapshot().summoner;
+    if let Ok(ranked) = lcu.current_ranked_stats().await {
+        // 请求期间可能已经换号或重连，不能写回旧段位。
+        let same_player = match (before, state.snapshot().summoner) {
+            (Some(old), Some(new)) => old.same_account(&new),
+            (None, None) => true,
+            _ => false,
+        };
+        if same_player
+            && state
+                .current_lcu()
+                .is_ok_and(|current| Arc::ptr_eq(&current, lcu))
+        {
+            state.emit(AppEvent::ranked(ranked));
+        }
+    }
+}
+
+fn request_ranked(state: &Arc<AppState>, lcu: &Arc<LcuClient>) {
+    let (state, lcu) = (state.clone(), lcu.clone());
+    tokio::spawn(async move { refresh_ranked(&state, &lcu).await });
 }
 
 /// 持续处理事件，直到客户端进程变化或事件流断开。返回断开原因（用于日志）。
@@ -138,9 +171,19 @@ async fn event_loop(
     let mut reconcile = tokio::time::interval(RECONCILE_INTERVAL);
     reconcile.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     reconcile.tick().await; // interval 的第一次 tick 立刻返回，跳过它
+    // 保持一个连接内的补拉任务。慢请求不能阻塞 WS，断线时随事件循环一起取消。
+    let retry_once = || async {
+        tokio::time::sleep(PROFILE_RETRY).await;
+        if state.needs_profile() {
+            complete_profile(state, &connection.lcu).await;
+        }
+    };
+    let retry = retry_once();
+    tokio::pin!(retry);
 
     loop {
         tokio::select! {
+            _ = &mut retry, if state.needs_profile() => retry.set(retry_once()),
             changed = client.changed() => {
                 // 进程退出，或客户端重启（端口变了）：两种情况都要重走一遍连接流程
                 return if changed.is_err() { "client watcher stopped" } else { "league client process changed" };
@@ -174,7 +217,12 @@ async fn handle_event(
         tokio::spawn(async move { engine.on_ready_check(&ready_state).await });
     } else if let Some(data) = event.current_summoner() {
         match serde_json::from_value::<CurrentSummoner>(data.clone()) {
-            Ok(summoner) => state.emit(AppEvent::summoner(summoner)),
+            Ok(summoner) => {
+                state.emit(AppEvent::summoner(summoner));
+                if state.needs_profile() {
+                    request_ranked(state, lcu);
+                }
+            }
             Err(e) => tracing::debug!(error = %e, "malformed summoner event"),
         }
     }
@@ -200,14 +248,8 @@ async fn publish_phase(
     }
 
     // 回到大厅意味着一局打完，段位可能变了
-    if phase == GameflowPhase::Lobby {
-        let (state, lcu) = (state.clone(), lcu.clone());
-        tokio::spawn(async move {
-            match lcu.current_ranked_stats().await {
-                Ok(ranked) => state.set_ranked(ranked),
-                Err(e) => tracing::debug!(error = %e, "failed to refresh ranked stats"),
-            }
-        });
+    if phase == GameflowPhase::Lobby && previous.is_some() {
+        request_ranked(state, lcu);
     }
 
     let engine = state.engine.clone();

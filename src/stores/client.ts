@@ -11,10 +11,16 @@ import type {
   ClientStatus,
   CurrentSummoner,
   GameflowPhase,
+  RankedQueue,
   RankedStats,
 } from '@/types/ipc'
 
 const SOLO_DUO = 'RANKED_SOLO_5x5'
+const FLEX_SR = 'RANKED_FLEX_SR'
+
+function isPlaced(queue: RankedQueue | null | undefined): queue is RankedQueue {
+  return !!queue && queue.tier !== '' && queue.tier !== 'UNRANKED'
+}
 
 /**
  * 客户端状态的唯一数据源。
@@ -36,6 +42,24 @@ export const useClientStore = defineStore('client', () => {
   const mood = computed(() => mascotMood(status.value, phase.value))
   const mascotText = computed(() => mascotLine(status.value, phase.value))
   const soloRank = computed(() => ranked.value?.queueMap.find((q) => q.queueType === SOLO_DUO) ?? null)
+  const flexRank = computed(() => ranked.value?.queueMap.find((q) => q.queueType === FLEX_SR) ?? null)
+  /** 主展示段位：优先单双排；单双排未定级但灵活排位有段位时回退灵活排位 */
+  const primaryRank = computed<RankedQueue | null>(() => {
+    if (isPlaced(soloRank.value)) return soloRank.value
+    if (isPlaced(flexRank.value)) return flexRank.value
+    return soloRank.value ?? flexRank.value ?? null
+  })
+  const primaryRankLabel = computed<string | null>(() => {
+    const queue = primaryRank.value
+    if (!queue) return null
+    if (queue.queueType === SOLO_DUO) return '单双排'
+    if (queue.queueType === FLEX_SR) return '灵活组排'
+    return queue.queueType
+  })
+  /** 当前主展示段位是否来自灵活排位回退（单双排未定级） */
+  const primaryRankIsFlexFallback = computed(
+    () => !!primaryRank.value && primaryRank.value.queueType === FLEX_SR && !isPlaced(soloRank.value),
+  )
 
   let unlisten: UnlistenFn[] = []
   let started = false
@@ -69,11 +93,14 @@ export const useClientStore = defineStore('client', () => {
         }),
         clientEvents.phase((event) => {
           phase.value = event.phase
-          // 段位不通过事件推送。一局打完回到大厅时补一次快照，拿到的就是新段位
+          // 段位现在由 client:ranked 事件实时推送；回到大厅时仍补一次完整快照兜底
           if (event.phase === 'Lobby') void refresh()
         }),
         clientEvents.summoner((next) => {
           summoner.value = next
+        }),
+        clientEvents.ranked((next) => {
+          ranked.value = next
         }),
       ])
       applySnapshot(await clientCommands.snapshot())
@@ -114,6 +141,10 @@ export const useClientStore = defineStore('client', () => {
     mood,
     mascotText,
     soloRank,
+    flexRank,
+    primaryRank,
+    primaryRankLabel,
+    primaryRankIsFlexFallback,
     // 动作
     bootstrap,
     refresh,

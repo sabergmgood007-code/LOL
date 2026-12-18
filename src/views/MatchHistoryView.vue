@@ -1,64 +1,120 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { storeToRefs } from 'pinia'
 
 import RadarChart from '@/components/charts/RadarChart.vue'
 import TrendChart from '@/components/charts/TrendChart.vue'
 import AppIcon from '@/components/icons/AppIcon.vue'
 import PageHeader from '@/components/layout/PageHeader.vue'
 import { useChartColors } from '@/composables/useChartColors'
-import { championSquareUrl, itemIconUrl, spellIconUrl } from '@/lib/assets'
 import {
-  DEMO_FAVORITE_CHAMPIONS,
-  DEMO_MATCHES,
-  MATCH_MODE_DETAIL,
-  MATCH_MODE_LABELS,
-  itemName,
-  spellName,
-  type MatchMode,
-} from '@/lib/demo'
+  championSquareUrl,
+  handleImageError,
+  itemIconFallbackUrl,
+  itemIconUrl,
+  spellIconFallbackUrlById,
+  spellIconUrlById,
+  spellKeyById,
+} from '@/lib/assets'
+import { itemName } from '@/lib/demo'
+import type { MatchCategory, MatchRecord } from '@/lib/matches'
 import {
   filterMatches,
   formatDuration,
   formatPercent,
-  kdaRatio,
   summarizeMatches,
 } from '@/lib/stats'
+import { useAssetsStore } from '@/stores/assets'
+import { useClientStore } from '@/stores/client'
+import { useMatchesStore } from '@/stores/matches'
 
 const route = useRoute()
 
 const colors = useChartColors()
 const economyColors = computed(() => [colors.value.info, colors.value.accent])
 
+const clientStore = useClientStore()
+const matchesStore = useMatchesStore()
+const assetsStore = useAssetsStore()
+
+const { isConnected, summoner } = storeToRefs(clientStore)
+const { championVersion } = storeToRefs(assetsStore)
+const {
+  matches,
+  source,
+  error: matchesError,
+  favoriteChampions,
+  trend,
+} = storeToRefs(matchesStore)
+
+const ddragonVersion = computed(() => championVersion.value ?? undefined)
+const isLiveSource = computed(() => source.value === 'live')
+const sourceBadgeText = computed(() => (isLiveSource.value ? '实时战绩' : '示例数据'))
+const sourceLabel = computed(() => (isLiveSource.value ? '实时战绩' : '示例数据'))
+
+onMounted(() => {
+  void matchesStore.ensureLoaded()
+})
+
+// 客户端连接且召唤师就绪后自动拉取真实战绩；断开或未连接回到示例战绩
+watch([isConnected, summoner], ([connected, current]) => {
+  if (connected && current) void matchesStore.refresh()
+  else matchesStore.useDemo()
+})
+
+const refreshing = ref(false)
+
+async function refreshMatches() {
+  if (refreshing.value) return
+  refreshing.value = true
+  try {
+    // 同时刷新客户端快照（含段位）与真实战绩
+    await Promise.all([clientStore.refresh(), matchesStore.refresh()])
+  } finally {
+    refreshing.value = false
+  }
+}
+
 // —— 筛选条件 ——
 
-const MODE_TABS: ReadonlyArray<{ id: MatchMode | null; label: string }> = [
-  { id: null, label: '全部' },
+type ModeTabId = 'all' | MatchCategory
+
+const MODE_TABS: ReadonlyArray<{ id: ModeTabId; label: string }> = [
+  { id: 'all', label: '全部' },
   { id: 'solo', label: '排位单双' },
   { id: 'flex', label: '组队灵活' },
-  { id: 'aram', label: '大乱斗' },
-]
-
-const SEASON_OPTIONS = [
-  { id: 'all', label: '赛季：全部赛季' },
-  { id: 'S15', label: '赛季：S15 当前赛季' },
-  { id: 'S14', label: '赛季：S14 历史赛季' },
+  { id: 'casual', label: '大乱斗/娱乐' },
 ]
 
 const query = ref('')
-const activeMode = ref<MatchMode | null>(null)
+const activeMode = ref<ModeTabId>('all')
 const seasonId = ref('all')
 
-// 补上模式中文名，让搜索框可以用「排位单双 / 大乱斗」等中文关键词过滤
-const searchableMatches = DEMO_MATCHES.map((match) => ({
-  ...match,
-  modeLabel: MATCH_MODE_LABELS[match.mode],
-}))
+const seasonOptions = computed(() => {
+  const seasons = Array.from(
+    new Set(matches.value.map((match) => match.season).filter((season) => season !== '')),
+  )
+  const labelOf = (id: string) => {
+    if (id === 'S15') return 'S15 当前赛季'
+    if (id === 'S14') return 'S14 历史赛季'
+    if (/^\d{4}$/.test(id)) return `${id} 赛季`
+    return id
+  }
+  return [
+    { id: 'all', label: '赛季：全部赛季' },
+    ...seasons.map((id) => ({ id, label: `赛季：${labelOf(id)}` })),
+  ]
+})
+
+watch(seasonOptions, (options) => {
+  if (!options.some((option) => option.id === seasonId.value)) seasonId.value = 'all'
+})
 
 const filteredMatches = computed(() =>
-  filterMatches(searchableMatches, {
+  filterMatches(matches.value, {
     query: query.value,
-    mode: activeMode.value,
+    mode: activeMode.value === 'all' ? null : activeMode.value,
     season: seasonId.value === 'all' ? null : seasonId.value,
   }),
 )
@@ -74,10 +130,10 @@ const summaryAvgKdaText = computed(() => summary.value.avgKda?.toFixed(2) ?? '--
 
 function initialSelection(): string {
   const fromQuery = route.query.match
-  if (typeof fromQuery === 'string' && DEMO_MATCHES.some((match) => match.id === fromQuery)) {
+  if (typeof fromQuery === 'string' && matches.value.some((match) => match.id === fromQuery)) {
     return fromQuery
   }
-  return DEMO_MATCHES[0]?.id ?? ''
+  return matches.value[0]?.id ?? ''
 }
 
 const selectedId = ref(initialSelection())
@@ -87,23 +143,42 @@ const selectedMatch = computed(() => {
   return visible.find((match) => match.id === selectedId.value) ?? visible[0] ?? null
 })
 
+const hasEconomy = computed(() => Boolean(selectedMatch.value?.economy))
+
 const economySeries = computed(() => {
-  const match = selectedMatch.value
-  if (!match) return []
+  const economy = selectedMatch.value?.economy
+  if (!economy) return []
   return [
-    { name: '我方对位经济差', values: match.economy.ally },
-    { name: '对方对位经济差', values: match.economy.enemy },
+    { name: '我方对位经济差', values: economy.ally },
+    { name: '对方对位经济差', values: economy.enemy },
   ]
 })
 
-const economyLabels = computed(() => selectedMatch.value?.economy.labels ?? [])
+const economyLabels = computed(() => selectedMatch.value?.economy?.labels ?? [])
 
-function damageShareText(share: number): string {
-  return `${(share * 100).toFixed(1)}%`
+function damageLabel(match: MatchRecord): string {
+  return match.damageShare === null ? '英雄伤害' : '团队伤害占比'
+}
+
+function damageValue(match: MatchRecord): string {
+  if (match.damageShare !== null) return `${(match.damageShare * 100).toFixed(1)}%`
+  return `${(match.damageDealt / 1000).toFixed(1)}k`
 }
 
 function goldText(gold: number): string {
   return `${(gold / 1000).toFixed(1)}k`
+}
+
+function itemSrc(itemId: number): string {
+  return itemIconUrl(itemId, ddragonVersion.value)
+}
+
+function spellSrc(spellId: number): string {
+  return spellIconUrlById(spellId, ddragonVersion.value)
+}
+
+function spellTitle(spellId: number): string {
+  return spellKeyById(spellId) ?? '召唤师技能'
 }
 
 function selectMatch(matchId: string) {
@@ -118,7 +193,7 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
     <PageHeader
       eyebrow="战绩查询"
       title="战绩查询"
-      description="按模式与赛季筛选对局，点击任意一条战绩，右侧雷达图与经济差曲线会同步刷新。"
+      description="按模式与赛季筛选对局，点击任意一条战绩，右侧雷达图与趋势图会同步刷新；连接客户端后展示实时战绩。"
     />
 
     <!-- 顶部筛选栏 -->
@@ -149,7 +224,7 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
 
       <label class="season-select">
         <select v-model="seasonId" aria-label="赛季">
-          <option v-for="option in SEASON_OPTIONS" :key="option.id" :value="option.id">
+          <option v-for="option in seasonOptions" :key="option.id" :value="option.id">
             {{ option.label }}
           </option>
         </select>
@@ -162,18 +237,41 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
           <span class="summary-line">
             {{ summary.wins }} 胜 {{ summary.losses }} 负 · 平均KDA {{ summaryAvgKdaText }}
           </span>
-          <span class="summary-label">胜率 · 当前筛选 · 示例数据</span>
+          <span class="summary-meta">
+            <span>胜率 · 当前筛选</span>
+            <span class="source-badge" :class="isLiveSource ? 'is-live' : 'is-demo'">
+              {{ sourceBadgeText }}
+            </span>
+          </span>
         </span>
       </div>
+
+      <button
+        type="button"
+        class="refresh-button"
+        :disabled="refreshing"
+        aria-label="刷新客户端状态与战绩"
+        @click="refreshMatches"
+      >
+        <AppIcon name="refresh" :size="13" :class="{ 'is-spinning': refreshing }" />
+        <span>{{ refreshing ? '刷新中…' : '刷新' }}</span>
+      </button>
     </section>
+
+    <p v-if="matchesError" class="matches-error" role="status">
+      <AppIcon name="info" :size="14" />
+      <span v-if="isLiveSource">刷新战绩失败：{{ matchesError }}（当前显示上一次成功拉取的真实战绩）</span>
+      <span v-else>真实战绩暂不可用：{{ matchesError }}（当前展示示例数据）</span>
+    </p>
 
     <!-- 主体左右两栏 -->
     <div class="matches-grid">
       <!-- 左栏：战绩列表 -->
-      <section class="match-list" aria-label="对局列表（示例数据）">
+      <section class="match-list" :aria-label="`对局列表（${sourceBadgeText}）`">
         <p v-if="filteredMatches.length === 0" class="panel empty-state" role="status">
           <AppIcon name="info" :size="18" />
-          <span>当前筛选条件下没有匹配的示例对局，试试切换模式、赛季或清空搜索词。</span>
+          <span v-if="matches.length === 0">最近没有对局记录，打一把后再来看看吧。</span>
+          <span v-else>当前筛选条件下没有匹配的对局，试试切换模式、赛季或清空搜索词。</span>
         </p>
 
         <button
@@ -191,36 +289,45 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
               <span v-if="match.mvp" class="mvp-pill">MVP</span>
             </span>
             <span class="match-meta">
-              {{ formatDuration(match.durationSecs) }} {{ MATCH_MODE_DETAIL[match.mode] }}
+              {{ formatDuration(match.durationSecs) }} {{ match.modeLabel }}
             </span>
           </span>
 
           <span class="match-champ">
             <img
+              v-if="match.championAlias"
               class="match-champ-img"
               :src="championSquareUrl(match.championAlias)"
               :alt="match.championName"
               width="40"
               height="40"
               loading="lazy"
+              @error="handleImageError($event)"
             />
+            <span v-else class="match-champ-placeholder" aria-hidden="true">
+              <AppIcon name="helmet" :size="17" />
+            </span>
             <span class="match-loadout">
               <span class="match-spells">
-                <img
-                  v-for="spell in match.spells"
-                  :key="spell"
-                  :src="spellIconUrl(spell)"
-                  :alt="spellName(spell)"
-                  :title="spellName(spell)"
-                  width="20"
-                  height="20"
-                  loading="lazy"
-                />
+                <template v-for="(spellId, index) in match.spells" :key="index">
+                  <img
+                    v-if="spellSrc(spellId)"
+                    :src="spellSrc(spellId)"
+                    :data-fallback="spellIconFallbackUrlById(spellId)"
+                    :alt="spellTitle(spellId)"
+                    :title="spellTitle(spellId)"
+                    width="20"
+                    height="20"
+                    loading="lazy"
+                    @error="handleImageError($event)"
+                  />
+                  <span v-else class="spell-empty" />
+                </template>
               </span>
               <span class="match-runes">
                 <span
-                  v-for="rune in match.runes"
-                  :key="rune"
+                  v-for="(rune, index) in match.runes"
+                  :key="index"
                   class="rune-badge"
                   :title="rune"
                 >
@@ -234,7 +341,7 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
             <span class="match-kda-value">
               {{ match.kda.kills }} / {{ match.kda.deaths }} / {{ match.kda.assists }}
             </span>
-            <span class="match-kda-label">KDA {{ kdaRatio(match.kda.kills, match.kda.deaths, match.kda.assists).toFixed(2) }}</span>
+            <span class="match-kda-label">KDA {{ match.kdaRatio.toFixed(2) }}</span>
           </span>
 
           <span class="match-substats">
@@ -247,8 +354,8 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
               <small>金币</small>
             </span>
             <span class="mini-stat">
-              <strong>{{ damageShareText(match.damageShare) }}</strong>
-              <small>团队伤害占比</small>
+              <strong>{{ damageValue(match) }}</strong>
+              <small>{{ damageLabel(match) }}</small>
             </span>
             <span class="mini-stat">
               <strong>{{ match.visionScore }}</strong>
@@ -261,23 +368,18 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
               v-for="(itemId, index) in match.items"
               :key="index"
               class="item-slot"
-              :title="itemName(itemId)"
+              :class="{ 'is-trinket': index === 6, 'is-empty': !itemId }"
+              :title="itemId ? itemName(itemId) : '空装备格'"
             >
               <img
-                :src="itemIconUrl(itemId)"
+                v-if="itemId"
+                :src="itemSrc(itemId)"
+                :data-fallback="itemIconFallbackUrl(itemId)"
                 :alt="itemName(itemId)"
                 width="22"
                 height="22"
                 loading="lazy"
-              />
-            </span>
-            <span class="item-slot is-trinket" :title="itemName(match.trinket)">
-              <img
-                :src="itemIconUrl(match.trinket)"
-                :alt="itemName(match.trinket)"
-                width="22"
-                height="22"
-                loading="lazy"
+                @error="handleImageError($event)"
               />
             </span>
           </span>
@@ -291,17 +393,22 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
         <section class="side-section">
           <header class="side-head">
             <h2 class="side-title">本场数据雷达图</h2>
-            <span class="side-sub">{{ selectedMatch.championName }} · 示例数据</span>
+            <span class="side-sub">{{ selectedMatch.championName }} · {{ sourceLabel }}</span>
           </header>
           <RadarChart :scores="selectedMatch.radar" :height="220" label="本场表现" />
         </section>
 
         <section class="side-section">
           <header class="side-head">
-            <h2 class="side-title">对位经济差距趋势图</h2>
-            <span class="side-sub">我方 / 对方 · 示例数据</span>
+            <h2 class="side-title">
+              {{ hasEconomy ? '对位经济差距趋势图' : '近期表现趋势' }}
+            </h2>
+            <span class="side-sub">
+              {{ hasEconomy ? `我方 / 对方 · ${sourceLabel}` : `KDA / 分均补刀 · ${sourceLabel}` }}
+            </span>
           </header>
           <TrendChart
+            v-if="hasEconomy"
             :labels="economyLabels"
             :series="economySeries"
             :series-colors="economyColors"
@@ -309,27 +416,41 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
             :decimals="0"
             signed
           />
+          <TrendChart
+            v-else
+            :labels="trend.labels"
+            :series="trend.series"
+            :series-colors="economyColors"
+            :height="168"
+            :decimals="trend.decimals"
+            :suffix="trend.suffix"
+          />
         </section>
 
         <section class="side-section">
           <header class="side-head">
             <h2 class="side-title">常用英雄胜率与KDA排行</h2>
-            <span class="side-sub">示例数据</span>
+            <span class="side-sub">{{ sourceLabel }}</span>
           </header>
-          <ul class="ranking-list">
+          <ul v-if="favoriteChampions.length > 0" class="ranking-list">
             <li
-              v-for="(hero, index) in DEMO_FAVORITE_CHAMPIONS"
-              :key="hero.alias"
+              v-for="(hero, index) in favoriteChampions"
+              :key="hero.alias || hero.name"
               class="ranking-row"
             >
               <img
+                v-if="hero.alias"
                 class="ranking-avatar"
                 :src="championSquareUrl(hero.alias)"
                 :alt="hero.name"
                 width="26"
                 height="26"
                 loading="lazy"
+                @error="handleImageError($event)"
               />
+              <span v-else class="ranking-avatar ranking-avatar-placeholder" aria-hidden="true">
+                <AppIcon name="helmet" :size="13" />
+              </span>
               <span class="ranking-name">{{ hero.name }}</span>
               <span class="ranking-bar" aria-hidden="true">
                 <span
@@ -343,19 +464,23 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
               </span>
             </li>
           </ul>
+          <p v-else class="ranking-empty">最近的对局还不够生成常用英雄排行。</p>
         </section>
       </aside>
 
       <aside v-else class="panel side-empty" role="status">
         <AppIcon name="info" :size="18" />
-        <span>选择一条战绩或调整筛选条件后，这里会展示雷达图与经济差趋势。</span>
+        <span>选择一条战绩或调整筛选条件后，这里会展示雷达图与趋势。</span>
       </aside>
     </div>
 
     <p class="footer-note">
-      <AppIcon name="info" :size="13" />
-      <span>
-        当前页面为示例数据（{{ filteredMatches.length }} / {{ DEMO_MATCHES.length }} 条），真实战绩数据源接入后会替换为你的对局记录；筛选与选中联动已可真实使用。
+      <AppIcon :name="isLiveSource ? 'check' : 'info'" :size="13" />
+      <span v-if="isLiveSource">
+        实时战绩 · 来自本地客户端最近 {{ matches.length }} 场真实对局（当前筛选 {{ filteredMatches.length }} 条）；点击任意一条可查看本场雷达图与近期趋势。
+      </span>
+      <span v-else>
+        当前页面为示例数据（{{ filteredMatches.length }} / {{ matches.length }} 条），连接客户端并登录后会展示你的真实对局记录；筛选与选中联动已可真实使用。
       </span>
     </p>
   </div>
@@ -501,9 +626,97 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
   white-space: nowrap;
 }
 
-.summary-label {
+.summary-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
   font-size: 10px;
+  line-height: 1.5;
   color: var(--muted);
+  white-space: nowrap;
+}
+
+.source-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.55;
+  white-space: nowrap;
+}
+
+.source-badge.is-demo {
+  border-color: color-mix(in srgb, var(--warn) 34%, transparent);
+  background-color: color-mix(in srgb, var(--warn) 10%, transparent);
+  color: var(--warn);
+}
+
+.source-badge.is-live {
+  border-color: color-mix(in srgb, var(--success) 36%, transparent);
+  background-color: color-mix(in srgb, var(--success) 12%, transparent);
+  color: var(--success);
+}
+
+.refresh-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding: 5px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background-color: color-mix(in srgb, var(--surface-strong) 74%, transparent);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink);
+  cursor: pointer;
+  transition:
+    border-color 150ms ease,
+    color 150ms ease;
+}
+
+.refresh-button:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.refresh-button:disabled {
+  cursor: progress;
+  opacity: 0.7;
+}
+
+.is-spinning {
+  animation: matches-spin 1s linear infinite;
+}
+
+@keyframes matches-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.matches-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent);
+  background-color: color-mix(in srgb, var(--danger) 8%, transparent);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.matches-error > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--danger);
 }
 
 /* —— 主体 —— */
@@ -535,7 +748,7 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
 .match-row {
   position: relative;
   display: grid;
-  grid-template-columns: 86px 86px minmax(0, 1fr) auto 14px;
+  grid-template-columns: 96px 86px minmax(0, 1fr) auto 14px;
   grid-template-rows: auto auto;
   align-items: center;
   column-gap: 9px;
@@ -630,6 +843,7 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
   font-size: 10px;
   line-height: 1.4;
   color: var(--muted);
+  white-space: nowrap;
 }
 
 .match-champ {
@@ -652,6 +866,18 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
   box-shadow: 0 3px 10px -5px rgb(var(--shadow-rgb) / 0.4);
 }
 
+.match-champ-placeholder {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1.5px solid var(--line);
+  background-color: color-mix(in srgb, var(--surface-strong) 80%, transparent);
+  color: var(--muted);
+}
+
 .match-loadout {
   display: flex;
   flex-direction: column;
@@ -664,13 +890,20 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
   gap: 2px;
 }
 
-.match-spells img {
+.match-spells img,
+.spell-empty {
   width: 18px;
   height: 18px;
   border-radius: 4px;
   border: 1px solid var(--line);
   background-color: var(--surface-strong);
   object-fit: cover;
+}
+
+.spell-empty {
+  display: block;
+  border-style: dashed;
+  background-color: color-mix(in srgb, var(--bg) 65%, transparent);
 }
 
 .rune-badge {
@@ -763,6 +996,11 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
   border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
 }
 
+.item-slot.is-empty {
+  border-style: dashed;
+  background-color: color-mix(in srgb, var(--bg) 65%, transparent);
+}
+
 .item-slot img {
   display: block;
   width: 100%;
@@ -841,6 +1079,20 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
   border-radius: 50%;
   background-color: var(--surface-strong);
   object-fit: cover;
+}
+
+.ranking-avatar-placeholder {
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.ranking-empty {
+  margin: 8px 0 2px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--muted);
 }
 
 .ranking-name {
@@ -925,7 +1177,7 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
 
 @media (max-width: 560px) {
   .match-row {
-    grid-template-columns: 80px 80px minmax(0, 1fr) 14px;
+    grid-template-columns: 90px 80px minmax(0, 1fr) 14px;
   }
 
   .match-items {

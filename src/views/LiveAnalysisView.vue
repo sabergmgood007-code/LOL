@@ -8,7 +8,7 @@ import PageHeader from '@/components/layout/PageHeader.vue'
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
 import { useChartColors } from '@/composables/useChartColors'
 import { useLiveSnapshot } from '@/composables/useLiveSnapshot'
-import { championSquareUrl, spellIconUrl } from '@/lib/assets'
+import { championSquareUrl, handleImageError, spellIconUrl } from '@/lib/assets'
 import {
   DEMO_BLUE_TEAM,
   DEMO_LIVE,
@@ -511,6 +511,7 @@ onBeforeUnmount(() => stopTicker())
                     :alt="spellName('SummonerFlash')"
                     width="26"
                     height="26"
+                    @error="handleImageError($event)"
                   />
                   <span class="timer-time">{{ formatClock(timerState.flash.remaining) }}</span>
                 </button>
@@ -531,6 +532,7 @@ onBeforeUnmount(() => stopTicker())
                     :alt="spellName('SummonerDot')"
                     width="26"
                     height="26"
+                    @error="handleImageError($event)"
                   />
                   <span class="timer-time">{{ formatClock(timerState.other.remaining) }}</span>
                 </button>

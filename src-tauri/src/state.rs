@@ -6,7 +6,7 @@ use companion_assets::AssetManager;
 use companion_automation::AutomationEngine;
 use companion_lcu::{LcuClient, SharedLcu};
 use companion_live::LiveClient;
-use companion_model::{AppEvent, AppSettings, ClientSnapshot, Error, RankedStats, Result};
+use companion_model::{AppEvent, AppSettings, ClientSnapshot, Error, Result};
 use companion_storage::Storage;
 use tauri::Emitter;
 use tokio::sync::watch;
@@ -111,9 +111,9 @@ impl AppState {
             .to_client_snapshot()
     }
 
-    /// 段位不通过事件推送（变化很少），只更新快照，前端刷新时取到。
-    pub fn set_ranked(&self, ranked: RankedStats) {
-        self.cache.write().unwrap_or_else(|p| p.into_inner()).ranked = Some(ranked);
+    pub fn needs_profile(&self) -> bool {
+        let cache = self.cache.read().unwrap_or_else(|p| p.into_inner());
+        cache.summoner.is_none() || cache.ranked.is_none()
     }
 
     // —— 连接 ——
@@ -167,6 +167,44 @@ mod tests {
     }
 
     #[test]
+    fn profile_retry_stops_when_complete_and_restarts_on_account_change() {
+        use companion_model::{CurrentSummoner, RankedStats};
+        let storage = Arc::new(Storage::open_in_memory().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let state = AppState::assemble(
+            storage,
+            Arc::new(move |e| {
+                tx.send((e.name(), e.payload().unwrap())).unwrap();
+            }),
+        )
+        .unwrap();
+        assert!(state.needs_profile());
+        let player = |id: &str| {
+            AppEvent::summoner(CurrentSummoner {
+                puuid: Some(id.into()),
+                ..Default::default()
+            })
+        };
+        state.emit(AppEvent::ranked(RankedStats::default()));
+        assert!(state.needs_profile());
+        rx.try_recv().unwrap();
+        state.emit(player("a"));
+        assert!(state.needs_profile());
+        state.emit(AppEvent::ranked(RankedStats::default()));
+        state.emit(AppEvent::ranked(RankedStats::default()));
+        assert!(!state.needs_profile());
+        let events: Vec<_> = rx.try_iter().collect();
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            events[1],
+            ("client:ranked", serde_json::json!({"queueMap":[]}))
+        );
+        state.emit(player("b"));
+        assert!(state.needs_profile());
+        assert!(state.snapshot().ranked.is_none());
+    }
+
+    #[test]
     fn setup_assembles_state_without_tokio_runtime() {
         assert!(tokio::runtime::Handle::try_current().is_err());
         let storage = Arc::new(Storage::open_in_memory().unwrap());
@@ -179,5 +217,33 @@ mod tests {
             state.current_lcu(),
             Err(Error::ClientNotConnected)
         ));
+    }
+
+    #[tokio::test]
+    #[ignore = "需要已登录且有战绩的本机 LCU"]
+    async fn local_lcu_ranked_and_history() {
+        let companion_model::ClientState::Running(params) = companion_watcher::detect() else {
+            panic!("LCU not running");
+        };
+        let lcu = LcuClient::new(&params, companion_http::loopback_client().unwrap());
+        let ranked = lcu.current_ranked_stats().await.unwrap();
+        assert!(!ranked.queue_map.is_empty());
+        let games = lcu.current_summoner_matches(0, 19).await.unwrap();
+        assert!(!games.is_empty());
+        assert!(games.iter().all(|game| game.items.len() == 7));
+        assert!(
+            games
+                .windows(2)
+                .all(|pair| pair[0].game_creation >= pair[1].game_creation)
+        );
+        println!(
+            "queues={}, games={}, kiwi={}",
+            ranked.queue_map.len(),
+            games.len(),
+            games
+                .iter()
+                .filter(|g| g.queue_id == 2400 && g.game_mode == "KIWI")
+                .count()
+        );
     }
 }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 
 import mascotHero from '@/assets/images/mascot-akari-hero.png'
@@ -7,24 +7,46 @@ import mascotAvatar from '@/assets/images/mascot-akari-avatar.png'
 import TrendChart from '@/components/charts/TrendChart.vue'
 import AppIcon from '@/components/icons/AppIcon.vue'
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
-import { championSquareUrl, itemIconUrl, profileIconUrl } from '@/lib/assets'
 import {
-  CURRENT_SUMMONER_DISPLAY,
-  DEMO_FAVORITE_CHAMPIONS,
-  DEMO_MATCHES,
-  DEMO_TREND,
-  itemName,
-} from '@/lib/demo'
+  championSquareUrl,
+  handleImageError,
+  itemIconFallbackUrl,
+  itemIconUrl,
+  profileIconFallbackUrl,
+  profileIconUrl,
+} from '@/lib/assets'
+import { CURRENT_SUMMONER_DISPLAY, itemName } from '@/lib/demo'
 import { STAGES, rankLabel, summonerDisplayName } from '@/lib/phase'
 import { formatDuration, formatPercent, winRatePercent } from '@/lib/stats'
+import { useAssetsStore } from '@/stores/assets'
 import { useAutomationStore } from '@/stores/automation'
 import { useClientStore } from '@/stores/client'
+import { useMatchesStore } from '@/stores/matches'
 
 const clientStore = useClientStore()
 const automationStore = useAutomationStore()
+const assetsStore = useAssetsStore()
+const matchesStore = useMatchesStore()
 
-const { status, phaseText, summoner, soloRank, isConnected, stage, mascotText, error } =
-  storeToRefs(clientStore)
+const {
+  status,
+  phaseText,
+  summoner,
+  primaryRank,
+  primaryRankLabel,
+  isConnected,
+  stage,
+  mascotText,
+  error,
+} = storeToRefs(clientStore)
+const { championVersion } = storeToRefs(assetsStore)
+const {
+  matches: matchRecords,
+  source: matchSource,
+  error: matchError,
+  favoriteChampions,
+  trend: matchTrend,
+} = storeToRefs(matchesStore)
 const {
   autoAccept,
   autoRunes,
@@ -37,8 +59,19 @@ const {
   usingFallback,
 } = storeToRefs(automationStore)
 
+const ddragonVersion = computed(() => championVersion.value ?? undefined)
+const sourceBadgeText = computed(() => (matchSource.value === 'live' ? '实时战绩' : '示例数据'))
+const isLiveSource = computed(() => matchSource.value === 'live')
+
 onMounted(() => {
   void automationStore.ensureLoaded()
+  void matchesStore.ensureLoaded()
+})
+
+// 连接状态 / 召唤师就绪后自动拉取真实战绩；断开或未连接回到示例战绩
+watch([isConnected, summoner], ([connected, current]) => {
+  if (connected && current) void matchesStore.refresh()
+  else matchesStore.useDemo()
 })
 
 // —— Hero 欢迎区 ——
@@ -49,7 +82,8 @@ async function refreshClient() {
   if (refreshing.value) return
   refreshing.value = true
   try {
-    await clientStore.refresh()
+    // 同时刷新客户端快照与真实战绩
+    await Promise.all([clientStore.refresh(), matchesStore.refresh()])
   } finally {
     refreshing.value = false
   }
@@ -65,9 +99,16 @@ const summonerName = computed(() => {
   return summoner.value ? summonerDisplayName(summoner.value) : '正在读取召唤师信息…'
 })
 
-const summonerAvatar = computed(() =>
-  isConnected.value && summoner.value ? profileIconUrl(summoner.value) : mascotAvatar,
-)
+const summonerAvatar = computed(() => {
+  if (!isConnected.value || !summoner.value) {
+    return { src: mascotAvatar, fallback: '', placeholder: mascotAvatar }
+  }
+  return {
+    src: profileIconUrl(summoner.value, ddragonVersion.value),
+    fallback: profileIconFallbackUrl(summoner.value),
+    placeholder: mascotAvatar,
+  }
+})
 
 const levelText = computed(() => {
   if (!isConnected.value) return '未连接客户端 · 示例展示'
@@ -78,27 +119,29 @@ const rank = computed(() => {
   if (!isConnected.value) {
     return { title: '未连接客户端', sub: '连接后显示段位', tier: 'unranked' }
   }
-  const queue = soloRank.value
+  const queue = primaryRank.value
   const label = rankLabel(queue)
   if (!queue || !label) {
     return { title: '本赛季未定级', sub: '完成定级赛后显示段位', tier: 'unranked' }
   }
   const [title] = label.split(' · ')
+  const queueText = primaryRankLabel.value ? `${primaryRankLabel.value} · ` : ''
   return {
     title: title ?? label,
-    sub: `${queue.leaguePoints} 胜点 · ${queue.wins} 胜 ${queue.losses} 负`,
+    sub: `${queueText}${queue.leaguePoints} 胜点 · ${queue.wins} 胜 ${queue.losses} 负`,
     tier: queue.tier.toLowerCase(),
   }
 })
 
 const winRate = computed(() => {
   if (!isConnected.value) return { value: '--', sub: '未连接客户端' }
-  const queue = soloRank.value
+  const queue = primaryRank.value
   if (!queue) return { value: '--', sub: '暂无排位记录' }
   const rate = winRatePercent(queue.wins, queue.losses)
+  const queueText = primaryRankLabel.value ? `${primaryRankLabel.value} · ` : ''
   return {
     value: formatPercent(rate),
-    sub: rate === null ? '暂无排位记录' : `${queue.wins} 胜 ${queue.losses} 负`,
+    sub: rate === null ? '暂无排位记录' : `${queueText}${queue.wins} 胜 ${queue.losses} 负`,
   }
 })
 
@@ -118,7 +161,11 @@ const statusDotsLabel = computed(() =>
 
 // —— 下方三栏 ——
 
-const recentMatches = computed(() => DEMO_MATCHES.slice(0, 4))
+const recentMatches = computed(() => matchRecords.value.slice(0, 4))
+
+function itemSrc(itemId: number): string {
+  return itemIconUrl(itemId, ddragonVersion.value)
+}
 
 function handleAutoAccept(enabled: boolean) {
   void automationStore.setAutoAccept(enabled)
@@ -158,7 +205,15 @@ function handleLiveAssistant(enabled: boolean) {
 
         <div class="hero-info">
           <div class="hero-info-item hero-summoner">
-            <img class="hero-avatar" :src="summonerAvatar" alt="" width="48" height="48" />
+            <img
+              class="hero-avatar"
+              :src="summonerAvatar.src"
+              :data-fallback="summonerAvatar.fallback"
+              alt=""
+              width="48"
+              height="48"
+              @error="handleImageError($event, summonerAvatar.placeholder)"
+            />
             <div class="hero-info-text">
               <span class="hero-info-value">{{ summonerName }}</span>
               <span class="hero-info-label">{{ levelText }}</span>
@@ -208,14 +263,23 @@ function handleLiveAssistant(enabled: boolean) {
       <section class="panel home-card recent-card" aria-label="近期战绩">
         <header class="card-head">
           <h2 class="card-title">近期战绩</h2>
-          <span class="sample-badge">示例数据</span>
+          <span class="sample-badge" :class="{ 'is-live': isLiveSource }">{{ sourceBadgeText }}</span>
           <RouterLink to="/matches" class="card-link">
             <span>查看全部</span>
             <AppIcon name="chevronRight" :size="14" />
           </RouterLink>
         </header>
 
-        <ul class="recent-list">
+        <p v-if="matchError && !isLiveSource" class="home-data-note" role="status">
+          <AppIcon name="info" :size="13" />
+          <span>真实战绩暂不可用（{{ matchError }}），当前展示示例数据。</span>
+        </p>
+
+        <p v-if="recentMatches.length === 0" class="recent-empty" role="status">
+          最近没有对局记录，打一把再来看看吧。
+        </p>
+
+        <ul v-else class="recent-list">
           <li v-for="match in recentMatches" :key="match.id">
             <RouterLink
               :to="{ path: '/matches', query: { match: match.id } }"
@@ -229,13 +293,18 @@ function handleLiveAssistant(enabled: boolean) {
 
               <span class="recent-champ">
                 <img
+                  v-if="match.championAlias"
                   class="recent-champ-img"
                   :src="championSquareUrl(match.championAlias)"
                   :alt="match.championName"
                   width="36"
                   height="36"
                   loading="lazy"
+                  @error="handleImageError($event)"
                 />
+                <span v-else class="recent-champ-placeholder" aria-hidden="true">
+                  <AppIcon name="helmet" :size="16" />
+                </span>
                 <span class="recent-champ-name">{{ match.championName }}</span>
               </span>
 
@@ -251,14 +320,18 @@ function handleLiveAssistant(enabled: boolean) {
                   v-for="(itemId, index) in match.items.slice(0, 6)"
                   :key="index"
                   class="recent-item"
-                  :title="itemName(itemId)"
+                  :class="{ 'is-empty': !itemId }"
+                  :title="itemId ? itemName(itemId) : '空装备格'"
                 >
                   <img
-                    :src="itemIconUrl(itemId)"
+                    v-if="itemId"
+                    :src="itemSrc(itemId)"
+                    :data-fallback="itemIconFallbackUrl(itemId)"
                     :alt="itemName(itemId)"
                     width="20"
                     height="20"
                     loading="lazy"
+                    @error="handleImageError($event)"
                   />
                 </span>
               </span>
@@ -275,36 +348,46 @@ function handleLiveAssistant(enabled: boolean) {
         <section class="panel home-card fav-card" aria-label="常用英雄">
           <header class="card-head">
             <h2 class="card-title">常用英雄</h2>
-            <span class="sample-badge">示例数据</span>
+            <span class="sample-badge" :class="{ 'is-live': isLiveSource }">{{ sourceBadgeText }}</span>
           </header>
-          <ul class="fav-list">
-            <li v-for="hero in DEMO_FAVORITE_CHAMPIONS" :key="hero.alias" class="fav-item">
+          <ul v-if="favoriteChampions.length > 0" class="fav-list">
+            <li
+              v-for="hero in favoriteChampions"
+              :key="hero.alias || hero.name"
+              class="fav-item"
+            >
               <img
+                v-if="hero.alias"
                 class="fav-avatar"
                 :src="championSquareUrl(hero.alias)"
                 :alt="hero.name"
                 width="52"
                 height="52"
                 loading="lazy"
+                @error="handleImageError($event)"
               />
+              <span v-else class="fav-avatar fav-avatar-placeholder" aria-hidden="true">
+                <AppIcon name="helmet" :size="20" />
+              </span>
               <span class="fav-name">{{ hero.name }}</span>
               <span class="fav-rate">{{ hero.winRate.toFixed(1) }}%</span>
               <span class="fav-label">胜率</span>
             </li>
           </ul>
+          <p v-else class="fav-empty">暂无常用英雄</p>
         </section>
 
         <section class="panel home-card trend-card" aria-label="近期数据趋势">
           <header class="card-head">
             <h2 class="card-title">近期数据趋势</h2>
-            <span class="sample-badge">示例数据</span>
+            <span class="sample-badge" :class="{ 'is-live': isLiveSource }">{{ sourceBadgeText }}</span>
           </header>
           <TrendChart
-            :labels="DEMO_TREND.labels"
-            :series="DEMO_TREND.series"
+            :labels="matchTrend.labels"
+            :series="matchTrend.series"
             :height="170"
-            :decimals="0"
-            suffix="%"
+            :decimals="matchTrend.decimals"
+            :suffix="matchTrend.suffix"
           />
         </section>
       </div>
@@ -787,6 +870,39 @@ function handleLiveAssistant(enabled: boolean) {
   white-space: nowrap;
 }
 
+.sample-badge.is-live {
+  border-color: color-mix(in srgb, var(--success) 36%, transparent);
+  background-color: color-mix(in srgb, var(--success) 12%, transparent);
+  color: var(--success);
+}
+
+.home-data-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  margin: -4px 0 10px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.home-data-note > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--info);
+}
+
+.recent-empty,
+.fav-empty {
+  margin: 0;
+  padding: 22px 8px;
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: center;
+  color: var(--muted);
+}
+
 .card-link {
   display: inline-flex;
   align-items: center;
@@ -900,6 +1016,18 @@ function handleLiveAssistant(enabled: boolean) {
   box-shadow: 0 2px 8px -4px rgb(var(--shadow-rgb) / 0.35);
 }
 
+.recent-champ-placeholder {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1.5px solid var(--line);
+  background-color: color-mix(in srgb, var(--surface-strong) 80%, transparent);
+  color: var(--muted);
+}
+
 .recent-champ-name {
   font-size: 13px;
   font-weight: 600;
@@ -945,6 +1073,11 @@ function handleLiveAssistant(enabled: boolean) {
   border: 1px solid var(--line);
   background-color: var(--surface-strong);
   overflow: hidden;
+}
+
+.recent-item.is-empty {
+  border-style: dashed;
+  background-color: color-mix(in srgb, var(--bg) 65%, transparent);
 }
 
 .recent-item img {
@@ -998,6 +1131,13 @@ function handleLiveAssistant(enabled: boolean) {
   background-color: var(--surface-strong);
   object-fit: cover;
   box-shadow: 0 5px 12px -7px rgb(var(--shadow-rgb) / 0.4);
+}
+
+.fav-avatar-placeholder {
+  display: grid;
+  place-items: center;
+  border-color: var(--line);
+  color: var(--muted);
 }
 
 .fav-name {

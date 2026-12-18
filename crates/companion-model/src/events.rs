@@ -2,12 +2,13 @@
 //!
 //! 事件名和载荷结构在 `src/lib/ipc/events.ts` 里有一份镜像，两边必须一起改。
 
-use crate::{ClientStatus, CurrentSummoner, GameflowPhase, now_ms};
+use crate::{ClientStatus, CurrentSummoner, GameflowPhase, RankedStats, now_ms};
 use serde::{Deserialize, Serialize};
 
 pub const EVT_CLIENT_STATUS: &str = "client://status";
 pub const EVT_GAMEFLOW_PHASE: &str = "client://gameflow-phase";
 pub const EVT_SUMMONER: &str = "client://summoner";
+pub const EVT_RANKED: &str = "client:ranked";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,6 +31,7 @@ pub enum AppEvent {
     ClientStatus(ClientStatusEvent),
     Phase(GameflowPhaseEvent),
     Summoner(CurrentSummoner),
+    Ranked(RankedStats),
 }
 
 impl AppEvent {
@@ -52,12 +54,17 @@ impl AppEvent {
         Self::Summoner(summoner)
     }
 
+    pub fn ranked(ranked: RankedStats) -> Self {
+        Self::Ranked(ranked)
+    }
+
     /// Tauri 事件名。
     pub fn name(&self) -> &'static str {
         match self {
             Self::ClientStatus(_) => EVT_CLIENT_STATUS,
             Self::Phase(_) => EVT_GAMEFLOW_PHASE,
             Self::Summoner(_) => EVT_SUMMONER,
+            Self::Ranked(_) => EVT_RANKED,
         }
     }
 
@@ -67,6 +74,7 @@ impl AppEvent {
             Self::ClientStatus(e) => serde_json::to_value(e),
             Self::Phase(e) => serde_json::to_value(e),
             Self::Summoner(s) => serde_json::to_value(s),
+            Self::Ranked(r) => serde_json::to_value(r),
         }
     }
 }

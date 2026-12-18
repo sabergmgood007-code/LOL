@@ -29,6 +29,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::client_get_snapshot,
             commands::client_refresh,
+            commands::client_get_match_history,
             commands::client_accept_ready_check,
             commands::live_get_snapshot,
             commands::settings_get,

@@ -6,7 +6,13 @@ import { storeToRefs } from 'pinia'
 import AppIcon from '@/components/icons/AppIcon.vue'
 import PageHeader from '@/components/layout/PageHeader.vue'
 import RuneConfigurator from '@/components/runes/RuneConfigurator.vue'
-import { championSquareUrl, itemIconUrl, spellIconUrl } from '@/lib/assets'
+import {
+  championSquareUrl,
+  handleImageError,
+  itemIconFallbackUrl,
+  itemIconUrl,
+  spellIconUrl,
+} from '@/lib/assets'
 import { FALLBACK_CHAMPIONS, itemName, localChampionName, spellName } from '@/lib/demo'
 import { getRuneBuild } from '@/lib/runes'
 import { useAssetsStore } from '@/stores/assets'
@@ -16,7 +22,7 @@ const route = useRoute()
 const router = useRouter()
 
 const assetsStore = useAssetsStore()
-const { champions } = storeToRefs(assetsStore)
+const { champions, championVersion } = storeToRefs(assetsStore)
 
 onMounted(() => {
   void assetsStore.loadChampions()
@@ -157,11 +163,13 @@ const buildStages = [
                 :title="itemName(itemId)"
               >
                 <img
-                  :src="itemIconUrl(itemId)"
+                  :src="itemIconUrl(itemId, championVersion)"
+                  :data-fallback="itemIconFallbackUrl(itemId)"
                   :alt="itemName(itemId)"
                   width="30"
                   height="30"
                   loading="lazy"
+                  @error="handleImageError($event)"
                 />
               </span>
             </span>
@@ -180,6 +188,7 @@ const buildStages = [
               width="30"
               height="30"
               loading="lazy"
+              @error="handleImageError($event)"
             />
           </span>
         </div>

@@ -12,6 +12,7 @@ pub mod champion;
 pub mod client;
 pub mod error;
 pub mod events;
+pub mod history;
 pub mod notes;
 pub mod phase;
 pub mod settings;
@@ -27,9 +28,10 @@ pub use client::{
 };
 pub use error::{Error, Result};
 pub use events::{
-    AppEvent, ClientStatusEvent, EVT_CLIENT_STATUS, EVT_GAMEFLOW_PHASE, EVT_SUMMONER,
+    AppEvent, ClientStatusEvent, EVT_CLIENT_STATUS, EVT_GAMEFLOW_PHASE, EVT_RANKED, EVT_SUMMONER,
     GameflowPhaseEvent,
 };
+pub use history::MatchSummary;
 pub use notes::PlayerNote;
 pub use phase::GameflowPhase;
 pub use settings::{

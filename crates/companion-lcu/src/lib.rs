@@ -10,6 +10,7 @@
 //! 本 crate 只负责"发请求、收事件"，不负责重连 —— 重连策略集中在 supervisor 里。
 
 pub mod events;
+mod history;
 pub mod ws;
 
 use std::sync::Arc;
@@ -19,7 +20,8 @@ use async_trait::async_trait;
 use base64::Engine;
 use companion_automation::LcuActions;
 use companion_model::{
-    ChampSelectSession, ConnParams, CurrentSummoner, Error, GameflowPhase, RankedStats, Result,
+    ChampSelectSession, ConnParams, CurrentSummoner, Error, GameflowPhase, MatchSummary,
+    RankedStats, Result,
 };
 use reqwest::{Client, Method, header};
 use serde::{Serialize, de::DeserializeOwned};
@@ -35,6 +37,7 @@ pub mod paths {
     pub const GAMEFLOW_PHASE: &str = "/lol-gameflow/v1/gameflow-phase";
     pub const CURRENT_SUMMONER: &str = "/lol-summoner/v1/current-summoner";
     pub const CURRENT_RANKED_STATS: &str = "/lol-ranked/v1/current-ranked-stats";
+    pub const MATCH_HISTORY: &str = "/lol-match-history/v1/products/lol/current-summoner/matches";
     pub const CHAMP_SELECT_SESSION: &str = "/lol-champ-select/v1/session";
     pub const READY_CHECK: &str = "/lol-matchmaking/v1/ready-check";
     pub const READY_CHECK_ACCEPT: &str = "/lol-matchmaking/v1/ready-check/accept";
@@ -82,7 +85,21 @@ impl LcuClient {
 
     /// 当前召唤师的段位
     pub async fn current_ranked_stats(&self) -> Result<RankedStats> {
-        self.get_json(paths::CURRENT_RANKED_STATS).await
+        self.get_json(paths::CURRENT_RANKED_STATS)
+            .await
+            .inspect_err(|error| tracing::warn!(%error, "failed to load ranked stats"))
+    }
+
+    pub async fn current_summoner_matches(
+        &self,
+        beg_index: u32,
+        end_index: u32,
+    ) -> Result<Vec<MatchSummary>> {
+        let path = format!(
+            "{}?begIndex={beg_index}&endIndex={end_index}",
+            paths::MATCH_HISTORY
+        );
+        Ok(self.get_json::<history::History>(&path).await?.summaries())
     }
 
     /// 选人会话。不在选人阶段时接口返回 404。

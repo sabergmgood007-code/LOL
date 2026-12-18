@@ -5,6 +5,7 @@ import type {
   ChampionRecord,
   ClientSnapshot,
   LiveSnapshot,
+  MatchSummary,
   SyncReport,
 } from '@/types/ipc'
 
@@ -16,6 +17,7 @@ export const clientCommands = {
   snapshot: () => invoke<ClientSnapshot>('client_get_snapshot'),
   refresh: () => invoke<ClientSnapshot>('client_refresh'),
   acceptReadyCheck: () => invoke<void>('client_accept_ready_check'),
+  matchHistory: (count = 20) => invoke<MatchSummary[]>('client_get_match_history', { count }),
 }
 
 export const settingsCommands = {
