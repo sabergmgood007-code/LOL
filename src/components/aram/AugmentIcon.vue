@@ -76,34 +76,45 @@ watch(
 </template>
 
 <style scoped>
-/* Riot 官方海克斯图标为纯白色透明底图腾，必须落在深色稀有度金属底框上才能清晰显示 */
+/*
+ * Riot 海克斯图标原图是「纯白中心 + 半透明深灰外翼」透明图腾：
+ * 必须落在深黑曜石暗底上，灰翼自然融成雕刻阴影；再用细边框、柔和底晕与图腾微调色区分银/金/棱彩。
+ */
 .augment-icon {
   position: relative;
   display: inline-grid;
   place-items: center;
   flex: none;
   box-sizing: border-box;
-  border: 1.5px solid #94a3b8;
-  background: linear-gradient(145deg, #475569, #1e293b);
+  border: 1.5px solid #9aa7b8;
+  background: radial-gradient(circle at 50% 24%, #283040 0%, #151923 76%);
   box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.24),
-    0 3px 8px -4px rgb(0 0 0 / 0.45);
+    inset 0 1px 0 rgb(255 255 255 / 0.14),
+    0 3px 8px -5px rgb(0 0 0 / 0.55);
   overflow: hidden;
 }
 
 .augment-icon.is-silver {
-  border-color: #cbd5e1;
-  background: linear-gradient(145deg, #526071, #1f2937);
+  border-color: #a6b4c7;
+  background: radial-gradient(circle at 50% 22%, #2c3545 0%, #161b25 78%);
 }
 
 .augment-icon.is-gold {
-  border-color: #fbbf24;
-  background: linear-gradient(145deg, #c27803, #6b3406);
+  border-color: #dfb153;
+  background: radial-gradient(circle at 50% 22%, #3a2e19 0%, #18140d 78%);
+  box-shadow:
+    inset 0 1px 0 rgb(255 232 170 / 0.22),
+    0 3px 10px -5px rgb(196 140 34 / 0.55);
 }
 
 .augment-icon.is-prismatic {
-  border-color: #f472b6;
-  background: linear-gradient(135deg, #7c3aed, #db2777 54%, #0284c7);
+  border: 1.5px solid transparent;
+  background:
+    radial-gradient(circle at 50% 22%, #2b2142 0%, #141726 78%) padding-box,
+    linear-gradient(135deg, #6ee7f9 0%, #a78bfa 50%, #f472b6 100%) border-box;
+  box-shadow:
+    inset 0 1px 0 rgb(224 204 255 / 0.22),
+    0 3px 10px -5px rgb(167 139 250 / 0.55);
 }
 
 .augment-icon-img {
@@ -111,7 +122,20 @@ watch(
   width: 100%;
   height: 100%;
   object-fit: contain;
-  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.45));
+  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.55));
+}
+
+.augment-icon.is-silver .augment-icon-img {
+  filter: brightness(1.04) drop-shadow(0 0 3px rgb(203 213 225 / 0.28));
+}
+
+.augment-icon.is-gold .augment-icon-img {
+  filter: sepia(0.62) saturate(2.3) hue-rotate(-6deg) brightness(1.06)
+    drop-shadow(0 0 4px rgb(245 194 84 / 0.35));
+}
+
+.augment-icon.is-prismatic .augment-icon-img {
+  filter: brightness(1.08) drop-shadow(0 0 5px rgb(196 140 255 / 0.55));
 }
 
 .augment-icon-fallback {
@@ -119,6 +143,14 @@ watch(
   place-items: center;
   width: 100%;
   height: 100%;
-  color: #ffffff;
+  color: #e2e8f0;
+}
+
+.augment-icon.is-gold .augment-icon-fallback {
+  color: #f6cf77;
+}
+
+.augment-icon.is-prismatic .augment-icon-fallback {
+  color: #e0c3fc;
 }
 </style>

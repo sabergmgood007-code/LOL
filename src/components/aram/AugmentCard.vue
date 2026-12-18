@@ -105,21 +105,17 @@ const tooltip = computed(() =>
 }
 
 .augment-card.is-silver {
-  border-color: color-mix(in srgb, var(--muted) 34%, var(--line));
+  border-color: color-mix(in srgb, var(--muted) 28%, var(--line));
 }
 
 .augment-card.is-gold {
-  border-color: color-mix(in srgb, var(--warn) 42%, var(--line));
-  background-color: color-mix(in srgb, var(--gold-soft) 34%, var(--surface-strong));
+  border-color: color-mix(in srgb, var(--warn) 34%, var(--line));
+  background-color: color-mix(in srgb, var(--surface-strong) 84%, transparent);
 }
 
 .augment-card.is-prismatic {
-  border-color: color-mix(in srgb, var(--accent) 42%, var(--info));
-  background: linear-gradient(
-    135deg,
-    color-mix(in srgb, var(--accent) 7%, var(--surface-strong)),
-    color-mix(in srgb, var(--info) 7%, var(--surface-strong))
-  );
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--line));
+  background-color: color-mix(in srgb, var(--surface-strong) 84%, transparent);
 }
 
 .augment-card.is-catalog {
