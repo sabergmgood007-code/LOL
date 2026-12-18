@@ -453,7 +453,7 @@ function handleLiveAssistant(enabled: boolean) {
             </span>
             <span class="auto-text">
               <span class="auto-title">自动符文</span>
-              <span class="auto-desc">一键同步推荐符文 · 偏好已保存，功能开发中</span>
+              <span class="auto-desc">选人自动联动并一键写入客户端</span>
             </span>
             <ToggleSwitch
               :model-value="autoRunes"
@@ -470,7 +470,7 @@ function handleLiveAssistant(enabled: boolean) {
             </span>
             <span class="auto-text">
               <span class="auto-title">自动接受</span>
-              <span class="auto-desc">匹配成功自动接受 · 真实生效</span>
+              <span class="auto-desc">匹配成功自动接受对局（已生效）</span>
             </span>
             <ToggleSwitch
               :model-value="autoAccept"
@@ -487,7 +487,7 @@ function handleLiveAssistant(enabled: boolean) {
             </span>
             <span class="auto-text">
               <span class="auto-title">语音播报</span>
-              <span class="auto-desc">语音提醒对局事件 · 偏好已保存，功能开发中</span>
+              <span class="auto-desc">对局事件语音播报（偏好已保存）</span>
             </span>
             <ToggleSwitch
               :model-value="voiceBroadcast"
@@ -504,7 +504,7 @@ function handleLiveAssistant(enabled: boolean) {
             </span>
             <span class="auto-text">
               <span class="auto-title">对局助手</span>
-              <span class="auto-desc">局内实时提示 · 偏好已保存，功能开发中</span>
+              <span class="auto-desc">局内实时节奏提示（偏好已保存）</span>
             </span>
             <ToggleSwitch
               :model-value="liveAssistant"

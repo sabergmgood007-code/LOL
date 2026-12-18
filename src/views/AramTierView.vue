@@ -411,7 +411,7 @@ watch(
                 v-model="query"
                 type="search"
                 class="aram-search-input"
-                placeholder="搜索英雄中文名或英文 Alias"
+                placeholder="搜索英雄名 / 别名"
                 aria-label="搜索大乱斗英雄"
               />
             </label>
@@ -1193,9 +1193,9 @@ watch(
 
 .rank-row {
   display: grid;
-  grid-template-columns: 48px minmax(112px, 1.35fr) 40px minmax(82px, 1fr) 54px 44px auto;
+  grid-template-columns: 44px minmax(126px, 1.55fr) 38px minmax(78px, 0.95fr) 50px 42px auto;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   padding: 6px 8px;
   border-radius: 11px;
   border: 1px solid transparent;

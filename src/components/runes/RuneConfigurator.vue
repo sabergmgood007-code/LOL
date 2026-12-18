@@ -337,7 +337,7 @@ onBeforeUnmount(() => {
     <header class="rune-config-head">
       <div>
         <h2 class="rune-config-title">符文 / 装备一键配置</h2>
-        <p class="rune-config-sub">真实 Riot 符文物件 · 9 个合法 Perk ID，一键写入客户端符文页</p>
+        <p class="rune-config-sub">真实 Riot 符文与 3 排属性碎片，一键写入游戏客户端</p>
       </div>
       <span v-if="usingFallback" class="rune-fallback">内置英雄兜底</span>
     </header>

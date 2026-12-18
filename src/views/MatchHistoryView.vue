@@ -700,7 +700,7 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
         <input
           v-model="heroQuery"
           type="search"
-          placeholder="本页筛选英雄（如 阿狸 / Ahri）"
+          placeholder="筛选英雄 / 模式"
           aria-label="本页英雄过滤"
         />
       </label>
@@ -1506,8 +1506,8 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 10px;
-  padding: 9px 12px;
+  gap: 6px 8px;
+  padding: 8px 10px;
 }
 
 .mode-pills {
@@ -1517,11 +1517,11 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
 }
 
 .mode-pill {
-  padding: 5px 10px;
+  padding: 4px 9px;
   border-radius: 999px;
   border: 1px solid var(--line);
   background-color: transparent;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   color: var(--muted);
   cursor: pointer;
@@ -1547,11 +1547,11 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  flex: 1 1 150px;
-  min-width: 130px;
-  max-width: 210px;
-  padding: 5px 9px;
-  border-radius: 10px;
+  flex: 1 1 112px;
+  min-width: 102px;
+  max-width: 158px;
+  padding: 4px 8px;
+  border-radius: 9px;
   border: 1px solid var(--line);
   background-color: color-mix(in srgb, var(--surface-strong) 70%, transparent);
   color: var(--muted);
@@ -1564,7 +1564,7 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
   outline: none;
   background: transparent;
   font: inherit;
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--ink);
 }
 
@@ -1581,36 +1581,36 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
 
 .season-select select {
   appearance: none;
-  padding: 5px 25px 5px 9px;
-  border-radius: 10px;
+  padding: 4px 22px 4px 8px;
+  border-radius: 9px;
   border: 1px solid var(--line);
   background-color: color-mix(in srgb, var(--surface-strong) 70%, transparent);
   font: inherit;
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--ink);
   cursor: pointer;
 }
 
 .season-select > svg {
   position: absolute;
-  right: 7px;
+  right: 6px;
   pointer-events: none;
 }
 
 .summary-pill {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   margin-left: auto;
-  padding: 5px 11px;
-  border-radius: 12px;
+  padding: 4px 9px;
+  border-radius: 10px;
   border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
   background-color: color-mix(in srgb, var(--surface-strong) 74%, transparent);
 }
 
 .summary-rate {
   font-family: var(--font-num);
-  font-size: 17px;
+  font-size: 15px;
   font-weight: 700;
   line-height: 1.2;
   color: var(--accent-ink);

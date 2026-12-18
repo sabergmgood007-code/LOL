@@ -13,7 +13,7 @@ const {
 
 <template>
   <header class="page-head">
-    <p class="eyebrow">{{ eyebrow }}</p>
+    <p v-if="eyebrow && eyebrow.trim() !== title.trim()" class="eyebrow">{{ eyebrow }}</p>
     <h1 class="page-title">{{ title }}</h1>
     <p v-if="description" class="page-sub">{{ description }}</p>
   </header>
@@ -21,21 +21,21 @@ const {
 
 <style scoped>
 .page-head {
-  margin-bottom: 20px;
+  margin-bottom: 14px;
 }
 
 .page-title {
   margin: 2px 0 0;
-  font-size: 26px;
+  font-size: 24px;
   font-weight: 600;
-  line-height: 1.3;
+  line-height: 1.28;
   letter-spacing: -0.01em;
   color: var(--ink);
 }
 
 .page-sub {
-  margin: 6px 0 0;
-  max-width: 62ch;
+  margin: 4px 0 0;
+  max-width: 68ch;
   font-size: 13px;
   color: var(--muted);
 }

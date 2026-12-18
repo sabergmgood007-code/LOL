@@ -338,6 +338,16 @@ const canSendBrief = computed(() => isConnected.value && briefText.value !== '')
 const briefConfirming = ref(false)
 const briefSending = ref(false)
 const briefResult = ref<{ tone: 'ok' | 'error'; text: string } | null>(null)
+const briefExpanded = ref(false)
+
+watch(
+  mode,
+  (nextMode) => {
+    // 真正进入选人阶段时自动展开简报条；示例预览默认折叠，让蓝红十人卡片优先落在首屏
+    briefExpanded.value = nextMode === 'champ_select'
+  },
+  { immediate: true },
+)
 
 watch(briefText, () => {
   briefConfirming.value = false
@@ -687,24 +697,38 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <!-- 选人聊天室队友简报 -->
+      <!-- 选人聊天室队友简报（选人期自动展开；示例预览默认折叠以让十人战绩落在首屏） -->
       <section
         v-if="(mode === 'champ_select' || mode === 'preview') && briefText"
         class="panel brief-bar"
+        :class="{ 'is-collapsed': !briefExpanded }"
         aria-label="队友简报"
       >
         <div class="brief-info">
-          <span class="brief-label">
-            <AppIcon name="send" :size="13" />
-            <span>选人聊天室 · 队友简报</span>
-          </span>
-          <p class="brief-text">{{ briefText }}</p>
-          <p class="brief-hint">
-            <span v-if="canSendBrief">点击按钮后会再次确认，只发送到本局选人聊天室。</span>
-            <span v-else>当前未连接桌面客户端；连接并进入选人阶段后即可发送到聊天室。</span>
-          </p>
+          <div class="brief-head">
+            <span class="brief-label">
+              <AppIcon name="send" :size="13" />
+              <span>选人聊天室 · 队友简报</span>
+            </span>
+            <button
+              type="button"
+              class="brief-toggle"
+              :aria-expanded="briefExpanded"
+              @click="briefExpanded = !briefExpanded"
+            >
+              <span>{{ briefExpanded ? '收起简报' : '展开简报预览' }}</span>
+              <AppIcon name="chevronDown" :size="12" :class="{ 'is-open': briefExpanded }" />
+            </button>
+          </div>
+          <template v-if="briefExpanded">
+            <p class="brief-text">{{ briefText }}</p>
+            <p class="brief-hint">
+              <span v-if="canSendBrief">点击按钮后会再次确认，只发送到本局选人聊天室。</span>
+              <span v-else>当前未连接桌面客户端；连接并进入选人阶段后即可发送到聊天室。</span>
+            </p>
+          </template>
         </div>
-        <div class="brief-actions">
+        <div v-if="briefExpanded" class="brief-actions">
           <template v-if="briefConfirming">
             <button
               type="button"
@@ -1291,12 +1315,23 @@ onBeforeUnmount(() => {
   border-color: color-mix(in srgb, var(--info) 24%, var(--line));
 }
 
+.brief-bar.is-collapsed {
+  padding: 8px 14px;
+}
+
 .brief-info {
   display: flex;
   flex-direction: column;
   gap: 4px;
   flex: 1 1 320px;
   min-width: 0;
+}
+
+.brief-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 
 .brief-label {
@@ -1306,6 +1341,36 @@ onBeforeUnmount(() => {
   font-size: 11px;
   font-weight: 600;
   color: var(--info);
+}
+
+.brief-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background-color: color-mix(in srgb, var(--surface-strong) 76%, transparent);
+  font: inherit;
+  font-size: 11px;
+  color: var(--muted);
+  cursor: pointer;
+  transition:
+    border-color 150ms ease,
+    color 150ms ease;
+}
+
+.brief-toggle:hover {
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.brief-toggle svg {
+  transition: transform 150ms ease;
+}
+
+.brief-toggle svg.is-open {
+  transform: rotate(180deg);
 }
 
 .brief-text {
