@@ -71,6 +71,12 @@ struct Participant {
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Stats {
+    player_augment1: i32,
+    player_augment2: i32,
+    player_augment3: i32,
+    player_augment4: i32,
+    player_augment5: i32,
+    player_augment6: i32,
     champ_level: u32,
     game_ended_in_early_surrender: bool,
     win: bool,
@@ -97,6 +103,19 @@ struct Stats {
 }
 
 impl Stats {
+    fn augments(&self) -> Vec<i32> {
+        [
+            self.player_augment1,
+            self.player_augment2,
+            self.player_augment3,
+            self.player_augment4,
+            self.player_augment5,
+            self.player_augment6,
+        ]
+        .into_iter()
+        .filter(|id| *id > 0)
+        .collect()
+    }
     fn items(&self) -> Vec<i32> {
         vec![
             self.item0, self.item1, self.item2, self.item3, self.item4, self.item5, self.item6,
@@ -136,6 +155,7 @@ impl Game {
         let player = self.participants.into_iter().next()?;
         let stats = player.stats;
         Some(MatchSummary {
+            augments: stats.augments(),
             team_id: player.team_id,
             champ_level: stats.champ_level,
             game_ended_in_early_surrender: self.game_ended_in_early_surrender.unwrap_or_default()
@@ -191,6 +211,7 @@ impl Game {
             team.total_damage_to_champions += s.total_damage_dealt_to_champions;
             let player = identities.remove(&p.participant_id).unwrap_or_default();
             participants.push(MatchParticipantDetail {
+                augments: s.augments(),
                 participant_id: p.participant_id,
                 team_id: p.team_id,
                 puuid: player.puuid,
@@ -261,7 +282,7 @@ mod tests {
             .map(|id| {
                 json!({
                     "participantId":id,"teamId":if id<=5 {100}else{200},
-                    "stats":{"kills":if id==1 {1}else if id==2 {5}else{0},
+                    "stats":{"playerAugment1":1,"playerAugment2":2,"playerAugment3":3,"playerAugment4":4,"playerAugment5":5,"playerAugment6":6,"kills":if id==1 {1}else if id==2 {5}else{0},
                         "assists":1,"deaths":2,"goldEarned":100,
                         "totalDamageDealtToChampions":if id==1 {1}else if id==2 {7}else{0},
                         "gameEndedInEarlySurrender":id==10,"champLevel":3}
@@ -281,6 +302,7 @@ mod tests {
         assert!(detail.game_ended_in_early_surrender);
         assert_eq!(detail.participants.len(), 10);
         for (i, p) in detail.participants.iter().enumerate() {
+            assert_eq!(p.augments, [1, 2, 3, 4, 5, 6]);
             assert_eq!(p.puuid, Some((i + 1).to_string()));
             assert_eq!(p.profile_icon_id, (i + 1) as u64);
             assert_eq!(p.items.len(), 7);
@@ -315,7 +337,7 @@ mod tests {
             {"gameCreation":3,"participants":[]},
             {"gameId":123,"gameCreation":2,"gameDuration":901,"queueId":2400,"gameMode":"KIWI","mapId":30,
              "participants":[{"championId":103,"spell1Id":4,"spell2Id":7,"stats":{
-                "win":true,"kills":6,"deaths":2,"assists":8,"totalMinionsKilled":50,"neutralMinionsKilled":7,
+                "win":true,"playerAugment1":7,"playerAugment2":-1,"playerAugment6":9,"kills":6,"deaths":2,"assists":8,"totalMinionsKilled":50,"neutralMinionsKilled":7,
                 "timeCCingOthers":9,"totalDamageDealtToChampions":1234,"totalDamageTaken":4321,
                 "goldEarned":4567,"visionScore":8,"perkPrimaryStyle":8000,"perkSubStyle":8100,
                 "item0":228002,"item6":3363
@@ -329,6 +351,7 @@ mod tests {
             (game.game_id, game.queue_id, game.game_mode.as_str()),
             (123, 2400, "KIWI")
         );
+        assert_eq!(game.augments, [7, 9]);
         assert_eq!(game.items, [228002, 0, 0, 0, 0, 0, 3363]);
         assert_eq!(
             (game.cs, game.cc_time_secs, game.game_duration_secs),

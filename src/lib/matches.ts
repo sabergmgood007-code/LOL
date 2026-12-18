@@ -126,6 +126,8 @@ export interface MatchRecord {
   runes: [string, string]
   /** 6 件装备 + 1 个饰品，0 表示空槽 */
   items: number[]
+  /** 本局选过的海克斯强化符文 ID（LCU playerAugment1..6 非零值）；无则为空 */
+  augments?: number[]
   radar: RadarScores
   /** 分时对位经济差（仅示例数据提供）；真实战绩没有时间线时为 null */
   economy: MatchEconomyDiff | null
@@ -177,6 +179,21 @@ export function computeMatchRadar(input: RadarInput): RadarScores {
       scale(kda, 1.2, 7.5) * 0.6 + scale(input.assists / minutes, 0.15, 1) * 0.4,
     ),
   }
+}
+
+/** 把 LCU playerAugment1..6 之类的原始列表清洗成去重后的正整数 ID（保持原顺序） */
+export function normalizeAugments(raw: readonly unknown[] | null | undefined): number[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<number>()
+  const result: number[] = []
+  for (const item of raw) {
+    if (typeof item !== 'number' || !Number.isFinite(item)) continue
+    const id = Math.trunc(item)
+    if (id <= 0 || seen.has(id)) continue
+    seen.add(id)
+    result.push(id)
+  }
+  return result
 }
 
 /** 重开局判定：对局时长不足 300 秒或游戏提前投降结束 */
@@ -296,6 +313,7 @@ export function convertMatchSummary(
     spells: [summary.spell1Id, summary.spell2Id],
     runes: [runeStyleName(summary.perkPrimaryStyle), runeStyleName(summary.perkSubStyle)],
     items: normalizeItems(summary.items),
+    augments: normalizeAugments(summary.augments),
     radar: computeMatchRadar(summary),
     economy: null,
   }
@@ -348,6 +366,7 @@ export function convertDemoMatch(match: DemoMatch): MatchRecord {
     spells: [firstSpellId, secondSpellId],
     runes: [match.runes[0], match.runes[1]],
     items: normalizeItems([...match.items, match.trinket]),
+    augments: [],
     radar: { ...match.radar },
     economy: match.economy,
   }
@@ -558,6 +577,10 @@ export function enrichMatchWithDetail(
     damageShare: clamp(participant.damageShare, 0, 100),
     killParticipation: clamp(participant.killParticipation, 0, 100),
     champLevel: participant.champLevel > 0 ? participant.champLevel : record.champLevel,
+    augments:
+      record.augments && record.augments.length > 0
+        ? record.augments
+        : normalizeAugments(participant.augments),
   }
 }
 

@@ -10,8 +10,8 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use companion_model::{
-    AppSettings, AssetVersion, ChampionRecord, Error, PlayerNote, Result, SETTINGS_KEY, asset_kind,
-    now_ms,
+    AppSettings, AssetVersion, AugmentRecord, ChampionRecord, Error, PlayerNote, Result,
+    SETTINGS_KEY, asset_kind, now_ms,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
@@ -123,6 +123,65 @@ impl Storage {
             "INSERT INTO asset_versions (kind, version, updated_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(kind) DO UPDATE SET version = excluded.version, updated_at = excluded.updated_at",
             params![kind, version, now_ms()],
+        ))?;
+        Ok(())
+    }
+
+    pub fn replace_augments(&self, records: &[AugmentRecord]) -> Result<()> {
+        let mut conn = self.lock();
+        let tx = db(conn.transaction())?;
+        db(tx.execute("DELETE FROM augments", []))?;
+        {
+            let mut stmt=db(tx.prepare("INSERT INTO augments (id,api_name,name,description,rarity,icon_url,is_aram,tags) VALUES (?,?,?,?,?,?,?,?)"))?;
+            for a in records {
+                db(stmt.execute(params![
+                    a.id,
+                    a.api_name,
+                    a.name,
+                    a.description,
+                    a.rarity,
+                    a.icon_url,
+                    a.is_aram,
+                    serde_json::to_string(&a.tags)?
+                ]))?;
+            }
+        }
+        db(tx.execute("INSERT OR REPLACE INTO asset_versions(kind,version,updated_at) VALUES ('augment','latest',?)",[now_ms()]))?;
+        db(tx.commit())
+    }
+
+    pub fn list_augments(&self, aram_only: bool) -> Result<Vec<AugmentRecord>> {
+        let conn = self.lock();
+        let mut stmt=db(conn.prepare("SELECT id,api_name,name,description,rarity,icon_url,is_aram,tags FROM augments WHERE NOT ? OR is_aram ORDER BY id"))?;
+        let mut rows = db(stmt.query([aram_only]))?;
+        let mut records = Vec::new();
+        while let Some(r) = db(rows.next())? {
+            records.push(AugmentRecord {
+                id: db(r.get(0))?,
+                api_name: db(r.get(1))?,
+                name: db(r.get(2))?,
+                description: db(r.get(3))?,
+                rarity: db(r.get(4))?,
+                icon_url: db(r.get(5))?,
+                is_aram: db(r.get(6))?,
+                tags: serde_json::from_str(&db(r.get::<_, String>(7))?)?,
+            });
+        }
+        Ok(records)
+    }
+
+    pub fn get_meta_cache(&self, key: &str) -> Result<Option<(String, i64)>> {
+        self.query_optional(
+            "SELECT payload,fetched_at FROM meta_cache WHERE cache_key=?",
+            [key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+    }
+
+    pub fn set_meta_cache(&self, key: &str, payload: &str) -> Result<()> {
+        db(self.lock().execute(
+            "INSERT OR REPLACE INTO meta_cache(cache_key,payload,fetched_at) VALUES (?,?,?)",
+            params![key, payload, now_ms()],
         ))?;
         Ok(())
     }
@@ -307,6 +366,26 @@ mod tests {
         theme: String,
     }
 
+    #[test]
+    fn aram_storage() {
+        let s = Storage::open_in_memory().unwrap();
+        let a = AugmentRecord {
+            id: 1,
+            is_aram: true,
+            tags: vec!["伤害".into()],
+            ..Default::default()
+        };
+        s.replace_augments(&[a.clone(), AugmentRecord::default()])
+            .unwrap();
+        assert_eq!(s.list_augments(false).unwrap().len(), 2);
+        assert_eq!(s.list_augments(true).unwrap(), [a]);
+        assert!(s.get_meta_cache("k").unwrap().is_none());
+        s.set_meta_cache("k", "a").unwrap();
+        s.set_meta_cache("k", "b").unwrap();
+        let (payload, time) = s.get_meta_cache("k").unwrap().unwrap();
+        assert_eq!(payload, "b");
+        assert!(time > 0);
+    }
     #[test]
     fn settings_round_trip_and_missing_key() {
         let storage = Storage::open_in_memory().unwrap();

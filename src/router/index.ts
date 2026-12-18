@@ -24,6 +24,12 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '对局分析' },
   },
   {
+    path: '/aram',
+    name: 'aram',
+    component: () => import('@/views/AramTierView.vue'),
+    meta: { title: '大乱斗榜' },
+  },
+  {
     path: '/champions',
     name: 'champions',
     component: () => import('@/views/ChampionsView.vue'),

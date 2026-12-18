@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MatchSummary {
+    #[serde(default)]
+    pub augments: Vec<i32>,
     pub game_id: i64,
     pub game_creation: i64,
     pub game_duration_secs: u64,
@@ -54,6 +56,8 @@ pub struct MatchTeamDetail {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct MatchParticipantDetail {
+    #[serde(default)]
+    pub augments: Vec<i32>,
     pub participant_id: i32,
     pub team_id: i32,
     pub puuid: Option<String>,

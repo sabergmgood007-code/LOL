@@ -7,6 +7,8 @@
 //! 对应的 TypeScript 类型写在 `src/types/` 下，两边必须同步修改。
 
 pub mod analysis;
+pub mod aram;
+pub use aram::*;
 pub mod assets;
 pub mod champion;
 pub mod client;

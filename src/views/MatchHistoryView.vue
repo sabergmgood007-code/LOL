@@ -6,6 +6,7 @@ import { storeToRefs } from 'pinia'
 import mascotAvatar from '@/assets/images/mascot-akari-avatar.png'
 import RadarChart from '@/components/charts/RadarChart.vue'
 import TrendChart from '@/components/charts/TrendChart.vue'
+import AugmentIcon from '@/components/aram/AugmentIcon.vue'
 import AppIcon from '@/components/icons/AppIcon.vue'
 import PageHeader from '@/components/layout/PageHeader.vue'
 import MatchScoreboard from '@/components/matches/MatchScoreboard.vue'
@@ -42,7 +43,8 @@ import {
   formatPercent,
   summarizeMatches,
 } from '@/lib/stats'
-import type { RankedQueue } from '@/types/ipc'
+import type { AugmentRecord, RankedQueue } from '@/types/ipc'
+import { useAramStore } from '@/stores/aram'
 import { useAssetsStore } from '@/stores/assets'
 import { useClientStore } from '@/stores/client'
 import { useMatchesStore } from '@/stores/matches'
@@ -58,6 +60,7 @@ const clientStore = useClientStore()
 const matchesStore = useMatchesStore()
 const assetsStore = useAssetsStore()
 const notesStore = useNotesStore()
+const aramStore = useAramStore()
 
 const { isConnected, summoner } = storeToRefs(clientStore)
 const { championVersion } = storeToRefs(assetsStore)
@@ -95,6 +98,27 @@ onMounted(() => {
   void notesStore.ensureLoaded()
   void syncRoutePuuid()
 })
+
+// —— 海克斯大乱斗：真实战绩携带 augments 时按需加载中文词典并展示图标 ——
+
+function matchAugments(match: MatchRecord): AugmentRecord[] {
+  const ids = match.augments ?? []
+  if (ids.length === 0) return []
+  const records: AugmentRecord[] = []
+  for (const id of ids) {
+    const augment = aramStore.augmentById.get(id)
+    if (augment) records.push(augment)
+  }
+  return records
+}
+
+watch(
+  () => matches.value.some((match) => (match.augments?.length ?? 0) > 0),
+  (hasAugments) => {
+    if (hasAugments) void aramStore.ensureAugmentsLoaded()
+  },
+  { immediate: true },
+)
 
 // 客户端连接 / 切换账号（puuid 变化）时自动刷新；断开则回退示例
 watch(
@@ -826,6 +850,19 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
                   {{ match.kda.kills }} / {{ match.kda.deaths }} / {{ match.kda.assists }}
                 </span>
                 <span class="match-kda-label">{{ match.kdaRatio.toFixed(2) }} KDA</span>
+                <span
+                  v-if="matchAugments(match).length > 0"
+                  class="match-augments"
+                  aria-label="本局海克斯强化符文"
+                >
+                  <AugmentIcon
+                    v-for="augment in matchAugments(match)"
+                    :key="augment.id"
+                    :augment="augment"
+                    :size="15"
+                    :title="`海克斯 · ${augment.name}`"
+                  />
+                </span>
               </span>
 
               <span class="match-substats">
@@ -1967,6 +2004,14 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
   white-space: nowrap;
 }
 
+.match-augments {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  gap: 2px;
+  margin-left: 2px;
+}
+
 .match-substats {
   grid-column: 3;
   grid-row: 2;
@@ -2405,6 +2450,10 @@ const RANKING_BAR_CLASSES = ['is-pink', 'is-green', 'is-blue']
 
   .summoner-summary {
     margin-left: 0;
+  }
+
+  .match-augments {
+    display: none;
   }
 }
 </style>

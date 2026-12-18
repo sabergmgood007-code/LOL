@@ -50,6 +50,10 @@ commands::notes_delete,
             commands::assets_get_versions,
             commands::assets_list_champions,
             commands::assets_sync_champions,
+commands::aram_get_tier_list,
+commands::aram_get_champion_build,
+commands::aram_list_augments,
+commands::aram_sync_augments,
         ])
         .setup(|app| {
             let handle = app.handle().clone();

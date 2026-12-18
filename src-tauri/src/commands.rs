@@ -12,6 +12,7 @@ use companion_model::{
     AppEvent, AppSettings, AssetVersion, ChampionRecord, ClientSnapshot, Error, MatchDetail,
     MatchSummary, PlayerNote, Result, ScoutingSnapshot, SummonerProfile,
 };
+use companion_model::{AramChampionBuild, AramTierList, AugmentRecord};
 use tauri::State;
 
 use crate::state::AppState;
@@ -210,6 +211,42 @@ pub async fn assets_list_champions(state: State<'_, Arc<AppState>>) -> Result<Ve
 #[tauri::command]
 pub async fn assets_sync_champions(state: State<'_, Arc<AppState>>) -> Result<SyncReport> {
     state.assets.sync_champions().await
+}
+
+#[tauri::command]
+pub async fn aram_get_tier_list(
+    state: State<'_, Arc<AppState>>,
+    force_refresh: Option<bool>,
+) -> Result<AramTierList> {
+    state
+        .assets
+        .aram_tier_list(force_refresh.unwrap_or_default())
+        .await
+}
+
+#[tauri::command]
+pub async fn aram_get_champion_build(
+    state: State<'_, Arc<AppState>>,
+    champion_id: i64,
+    force_refresh: Option<bool>,
+) -> Result<AramChampionBuild> {
+    state
+        .assets
+        .aram_champion_build(champion_id, force_refresh.unwrap_or_default())
+        .await
+}
+
+#[tauri::command]
+pub async fn aram_list_augments(
+    state: State<'_, Arc<AppState>>,
+    aram_only: Option<bool>,
+) -> Result<Vec<AugmentRecord>> {
+    state.assets.list_augments(aram_only.unwrap_or_default())
+}
+
+#[tauri::command]
+pub async fn aram_sync_augments(state: State<'_, Arc<AppState>>) -> Result<SyncReport> {
+    state.assets.sync_augments().await
 }
 
 #[cfg(test)]

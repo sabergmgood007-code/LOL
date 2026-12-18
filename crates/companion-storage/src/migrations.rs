@@ -10,11 +10,27 @@ struct Migration {
     sql: &'static str,
 }
 
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "init",
-    sql: SCHEMA_V1,
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "init",
+        sql: SCHEMA_V1,
+    },
+    Migration {
+        version: 2,
+        name: "aram",
+        sql: r#"
+CREATE TABLE augments (
+ id INTEGER PRIMARY KEY, api_name TEXT NOT NULL, name TEXT NOT NULL,
+ description TEXT NOT NULL, rarity TEXT NOT NULL, icon_url TEXT NOT NULL,
+ is_aram INTEGER NOT NULL, tags TEXT NOT NULL
+);
+CREATE TABLE meta_cache (
+ cache_key TEXT PRIMARY KEY, payload TEXT NOT NULL, fetched_at INTEGER NOT NULL
+);
+"#,
+    },
+];
 
 /// 按 `PRAGMA user_version` 找到当前位置，把之后的迁移逐个套上。
 /// 每个迁移一个事务：要么完整生效，要么不留痕迹。
@@ -79,6 +95,24 @@ CREATE TABLE asset_versions (
 mod tests {
     use super::*;
 
+    #[test]
+    fn migrate_existing_v1() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA_V1).unwrap();
+        conn.execute_batch("PRAGMA user_version=1; INSERT INTO settings VALUES ('old','true',1);")
+            .unwrap();
+        apply(&mut conn).unwrap();
+        assert_eq!(
+            conn.query_row("SELECT value FROM settings WHERE key='old'", [], |r| r
+                .get::<_, String>(
+                0
+            ))
+            .unwrap(),
+            "true"
+        );
+        conn.execute_batch("SELECT * FROM augments; SELECT * FROM meta_cache;")
+            .unwrap();
+    }
     #[test]
     fn migration_versions_strictly_increase() {
         assert!(MIGRATIONS.iter().all(|m| !m.sql.trim().is_empty()));

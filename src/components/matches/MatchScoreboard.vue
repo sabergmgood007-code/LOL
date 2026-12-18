@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 
 import AppIcon from '@/components/icons/AppIcon.vue'
+import AugmentIcon from '@/components/aram/AugmentIcon.vue'
 import PlayerNoteDialog from '@/components/notes/PlayerNoteDialog.vue'
 import {
   championSquareUrl,
@@ -15,14 +16,17 @@ import {
 import { FALLBACK_CHAMPIONS, itemName } from '@/lib/demo'
 import {
   computeMvpBadges,
+  normalizeAugments,
   normalizeItems,
   participantDisplayName,
   type MatchBadge,
 } from '@/lib/matches'
 import { formatNoteAlert, noteSentiment, type NoteSentiment } from '@/lib/notes'
+import { useAramStore } from '@/stores/aram'
 import { useAssetsStore } from '@/stores/assets'
 import { useNotesStore } from '@/stores/notes'
 import type {
+  AugmentRecord,
   MatchDetail,
   MatchParticipantDetail,
   MatchTeamDetail,
@@ -58,10 +62,29 @@ const emit = defineEmits<{
 
 const assetsStore = useAssetsStore()
 const notesStore = useNotesStore()
+const aramStore = useAramStore()
 
 onMounted(() => {
   void notesStore.ensureLoaded()
 })
+
+// 10 人详情里有人携带海克斯强化符文时，按需加载词典并展示图标
+watch(
+  () => detail?.participants.some((participant) => (participant.augments?.length ?? 0) > 0) ?? false,
+  (hasAugments) => {
+    if (hasAugments) void aramStore.ensureAugmentsLoaded()
+  },
+  { immediate: true },
+)
+
+function participantAugments(participant: MatchParticipantDetail): AugmentRecord[] {
+  const records: AugmentRecord[] = []
+  for (const id of normalizeAugments(participant.augments)) {
+    const augment = aramStore.augmentById.get(id)
+    if (augment) records.push(augment)
+  }
+  return records
+}
 
 const noteTarget = ref<{ puuid: string; name: string; note: PlayerNote | null } | null>(null)
 
@@ -346,6 +369,19 @@ const teamBlocks = computed<ScoreboardTeam[]>(() => {
                     <AppIcon name="edit" :size="10" />
                     <span>{{ row.note ? '已标记' : '备注' }}</span>
                   </button>
+                  <span
+                    v-if="participantAugments(row.participant).length > 0"
+                    class="sb-augments"
+                    aria-label="本局海克斯强化符文"
+                  >
+                    <AugmentIcon
+                      v-for="augment in participantAugments(row.participant)"
+                      :key="augment.id"
+                      :augment="augment"
+                      :size="14"
+                      :title="`海克斯 · ${augment.name}`"
+                    />
+                  </span>
                 </span>
               </span>
 
@@ -718,6 +754,12 @@ const teamBlocks = computed<ScoreboardTeam[]>(() => {
   border: 1px solid color-mix(in srgb, var(--sb-team) 36%, transparent);
   background-color: var(--sb-team-soft);
   color: var(--ink);
+}
+
+.sb-augments {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
 }
 
 .mvp-pill {

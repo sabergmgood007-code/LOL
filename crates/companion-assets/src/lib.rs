@@ -14,6 +14,7 @@ use companion_model::{AssetVersion, ChampionRecord, Error, Result, asset_kind};
 use companion_storage::Storage;
 use serde::{Deserialize, Serialize};
 
+mod aram;
 pub mod image_url;
 
 /// Data Dragon 的接口根地址（版本列表）。
@@ -152,6 +153,7 @@ impl AssetManager {
     async fn fetch(http: &reqwest::Client, url: &str) -> Result<String> {
         let response = http
             .get(url)
+            .header(reqwest::header::USER_AGENT, "LoL-Companion/1.0")
             .timeout(REQUEST_TIMEOUT)
             .send()
             .await

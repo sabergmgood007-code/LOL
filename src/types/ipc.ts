@@ -226,6 +226,8 @@ export interface MatchSummary {
   champLevel?: number
   teamId?: number
   gameEndedInEarlySurrender?: boolean
+  /** 海克斯大乱斗等模式选过的强化符文 ID（LCU playerAugment1..6 非零值） */
+  augments?: number[]
 }
 
 export interface MatchTeamDetail {
@@ -271,6 +273,8 @@ export interface MatchParticipantDetail {
   killParticipation: number
   /** 0..100 */
   damageShare: number
+  /** 该玩家本局选过的强化符文 ID（LCU playerAugment1..6 非零值） */
+  augments?: number[]
 }
 
 export interface MatchDetail {
@@ -357,6 +361,99 @@ export interface ScoutingSnapshot {
   blueTeam: ScoutedPlayer[]
   redTeam: ScoutedPlayer[]
   computedInMs: number
+}
+
+// —— 大乱斗胜率排行榜与海克斯强化符文（与 Rust companion-model 一致，全部 camelCase） ——
+
+export interface AramChampionRank {
+  championId: number
+  /** 1..5，0 表示未知 */
+  tier: number
+  rank: number
+  rankPrevPatch: number | null
+  /** 0..1 */
+  winRate: number
+  /** 0..1 */
+  pickRate: number
+  kda: number
+  playCount: number
+  roles: string[]
+}
+
+export interface AramTierList {
+  updatedAt: number
+  source: string
+  champions: AramChampionRank[]
+}
+
+export type AugmentRarity = 'silver' | 'gold' | 'prismatic' | (string & {})
+
+export interface AugmentRecord {
+  id: number
+  apiName: string
+  name: string
+  description: string
+  rarity: AugmentRarity
+  iconUrl: string
+  isAram: boolean
+  tags: string[]
+}
+
+export interface AramItemOption {
+  ids: number[]
+  /** 0..1 */
+  winRate: number
+  /** 0..1 */
+  pickRate: number
+  playCount: number
+}
+
+export interface AramRuneOption {
+  primaryStyleId: number
+  subStyleId: number
+  /** 9 个真实 Riot Perk ID */
+  selectedPerkIds: number[]
+  /** 0..1 */
+  winRate: number
+  /** 0..1 */
+  pickRate: number
+  playCount: number
+}
+
+export interface ChampionAugmentStat {
+  augment: AugmentRecord
+  /** 0..1 */
+  winRate: number
+  /** 0..1 */
+  pickRate: number
+  playCount: number
+  inAramPool: boolean
+}
+
+export interface AramAugmentGroups {
+  silver: ChampionAugmentStat[]
+  gold: ChampionAugmentStat[]
+  prismatic: ChampionAugmentStat[]
+}
+
+export interface AramChampionBuild {
+  championId: number
+  updatedAt: number
+  /** 0..1 */
+  winRate: number
+  /** 0..1 */
+  pickRate: number
+  kda: number
+  tier: number
+  rank: number
+  summonerSpells: AramItemOption[]
+  starterItems: AramItemOption[]
+  boots: AramItemOption[]
+  coreItems: AramItemOption[]
+  skillOrder: string[]
+  runeOptions: AramRuneOption[]
+  augments: AramAugmentGroups
+  augmentStatsSource: string
 }
 
 /** 与 Rust `companion_model::Error::code()` 保持一致；未知错误码按 INTERNAL_ERROR 兜底。 */

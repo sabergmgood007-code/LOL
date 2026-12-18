@@ -2,7 +2,10 @@ import { invoke } from '@tauri-apps/api/core'
 import type {
   AppSettings,
   AppliedRunePage,
+  AramChampionBuild,
+  AramTierList,
   AssetVersion,
+  AugmentRecord,
   ChampionRecord,
   ChampSelectSummary,
   ClientSnapshot,
@@ -60,4 +63,13 @@ export const assetsCommands = {
   versions: () => invoke<AssetVersion[]>('assets_get_versions'),
   listChampions: () => invoke<ChampionRecord[]>('assets_list_champions'),
   syncChampions: () => invoke<SyncReport>('assets_sync_champions'),
+}
+
+export const aramCommands = {
+  tierList: (forceRefresh = false) =>
+    invoke<AramTierList>('aram_get_tier_list', { forceRefresh }),
+  championBuild: (championId: number, forceRefresh = false) =>
+    invoke<AramChampionBuild>('aram_get_champion_build', { championId, forceRefresh }),
+  listAugments: (aramOnly = true) => invoke<AugmentRecord[]>('aram_list_augments', { aramOnly }),
+  syncAugments: () => invoke<SyncReport>('aram_sync_augments'),
 }
