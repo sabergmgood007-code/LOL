@@ -8,7 +8,6 @@ use companion_lcu::{LcuClient, SharedLcu};
 use companion_live::LiveClient;
 use companion_model::{AppEvent, AppSettings, ClientSnapshot, Error, RankedStats, Result};
 use companion_storage::Storage;
-use companion_watcher::ClientWatcher;
 use tauri::Emitter;
 use tokio::sync::watch;
 
@@ -20,7 +19,6 @@ pub type EventSink = Arc<dyn Fn(&AppEvent) + Send + Sync>;
 pub struct AppState {
     storage: Arc<Storage>,
     settings: Arc<RwLock<AppSettings>>,
-    pub watcher: Arc<ClientWatcher>,
     /// 当前可用的 LCU 连接；客户端未运行时为 `None`
     lcu: watch::Sender<Option<Arc<LcuClient>>>,
     /// 连接 LCU 用的 HTTP 客户端与 TLS 配置（WebSocket 也用这份配置）
@@ -76,7 +74,6 @@ impl AppState {
         ));
 
         Ok(Self {
-            watcher: Arc::new(ClientWatcher::spawn()),
             lcu,
             lcu_http: companion_http::loopback_client()?,
             lcu_tls: companion_http::loopback_tls_config(),
@@ -145,5 +142,25 @@ impl AppState {
         self.engine.update_settings(settings.automation.clone());
         *self.settings.write().unwrap_or_else(|p| p.into_inner()) = settings;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_assembles_state_without_tokio_runtime() {
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        let storage = Arc::new(Storage::open_in_memory().unwrap());
+        let state = AppState::assemble(storage, Arc::new(|_| {})).unwrap();
+        assert_eq!(
+            state.snapshot().status,
+            companion_model::ClientStatus::Stopped
+        );
+        assert!(matches!(
+            state.current_lcu(),
+            Err(Error::ClientNotConnected)
+        ));
     }
 }

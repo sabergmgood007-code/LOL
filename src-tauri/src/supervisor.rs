@@ -12,6 +12,7 @@ use companion_model::{
     AppEvent, ClientState, ClientStatus, ConnParams, CurrentSummoner, GameflowPhase, Result,
 };
 use companion_voice::VoiceCue;
+use companion_watcher::ClientWatcher;
 use tokio::sync::{mpsc, watch};
 
 use crate::state::AppState;
@@ -23,8 +24,11 @@ const RECONCILE_INTERVAL: Duration = Duration::from_secs(15);
 
 /// 启动守护任务，随应用运行到结束。
 pub fn start(state: Arc<AppState>) {
-    let client = state.watcher.subscribe();
-    tauri::async_runtime::spawn(async move { run(state, client).await });
+    tauri::async_runtime::spawn(async move {
+        // setup 主线程没有 Tokio 上下文。进入运行时后再启动探测，并持有句柄直到守护循环结束。
+        let watcher = ClientWatcher::spawn();
+        run(state, watcher.subscribe()).await;
+    });
 }
 
 /// 一条已建立的 LCU 连接：REST 客户端 + 事件流。
