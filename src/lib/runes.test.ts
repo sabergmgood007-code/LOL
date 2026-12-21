@@ -7,8 +7,15 @@ import {
   RUNE_PATH_RIOT_IDS,
   STAT_SHARD_ROWS,
   VALID_RUNE_PERK_IDS,
+  buildCustomRunePageInput,
   buildRunePageInput,
   getRuneBuild,
+  runeDescriptionOf,
+  runeDisplayNameOf,
+  runeIconFallbackUrl,
+  runeIconUrl,
+  runeOptionByRiotId,
+  runePathByRiotId,
   type RuneBuild,
   type RunePrimarySelection,
 } from '@/lib/runes'
@@ -24,8 +31,8 @@ const RIOT_RUNE_IDS = new Set<number>([
   8005, 8008, 8021, 8010, 9101, 9111, 8009, 9104, 9105, 9103, 8014, 8017, 8299,
   // 主宰
   8112, 8128, 9923, 8126, 8139, 8143, 8137, 8140, 8141, 8135, 8105, 8106,
-  // 巫术
-  8214, 8229, 8230, 8224, 8226, 8275, 8210, 8234, 8233, 8237, 8232, 8236,
+  // 巫术（含 16.24.1 全部基石：8992 冥火之触）
+  8214, 8229, 8230, 8992, 8224, 8226, 8275, 8210, 8234, 8233, 8237, 8232, 8236,
   // 坚决
   8437, 8439, 8465, 8446, 8463, 8401, 8429, 8444, 8473, 8451, 8453, 8242,
   // 启迪
@@ -93,6 +100,95 @@ describe('真实 Riot 符文物件数据', () => {
     for (const id of VALID_RUNE_PERK_IDS) {
       expect(RIOT_RUNE_IDS.has(id) || RIOT_SHARD_IDS.has(id)).toBe(true)
     }
+  })
+
+  it('16.24.1 全部 62 枚符文 + 5 系别 + 7 碎片都带官方图标与中文描述', () => {
+    // 16.24.1 新增 / 最近更新的两枚符文
+    const deathfire = runeOptionByRiotId(8992)
+    expect(deathfire?.option.name).toBe('冥火之触')
+    expect(deathfire?.rowIndex).toBe(-1)
+    expect(deathfire?.path.path.riotId).toBe(8200)
+    expect(runeDisplayNameOf(8992)).toBe('冥火之触')
+    expect(runeDescriptionOf(8992)).toContain('灼烧')
+
+    const axiom = runeOptionByRiotId(8224)
+    expect(axiom?.option.name).toBe('公理秘术')
+    expect(axiom?.rowIndex).toBe(0)
+    expect(axiom?.path.path.riotId).toBe(8200)
+    expect(axiom?.option.icon).toBe(
+      'perk-images/Styles/Sorcery/NullifyingOrb/Axiom_Arcanist.png',
+    )
+    expect(runeDescriptionOf(8224)).toContain('终极技能')
+
+    const DD = 'https://ddragon.leagueoflegends.com/cdn/img/'
+    const CD =
+      'https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/'
+
+    // 五条符文系徽章图标 URL 精确校验
+    const expectedPathIcons: Record<number, string> = {
+      8000: 'perk-images/Styles/7201_Precision.png',
+      8100: 'perk-images/Styles/7200_Domination.png',
+      8200: 'perk-images/Styles/7202_Sorcery.png',
+      8400: 'perk-images/Styles/7204_Resolve.png',
+      8300: 'perk-images/Styles/7203_Whimsy.png',
+    }
+    for (const [styleId, icon] of Object.entries(expectedPathIcons)) {
+      const numericId = Number(styleId)
+      expect(runeIconUrl(numericId)).toBe(`${DD}${icon}`)
+      expect(runeIconFallbackUrl(numericId)).toBe(`${CD}${icon.toLowerCase()}`)
+      expect(runePathByRiotId(numericId)?.path.icon).toBe(icon)
+      expect(runePathByRiotId(numericId)?.path.name.length).toBeGreaterThan(0)
+      expect(runeDescriptionOf(numericId)).toContain('符文系')
+    }
+    expect(runePathByRiotId(9999)).toBeNull()
+
+    let runeCount = 0
+    for (const definition of RUNE_PATH_LIST) {
+      for (const keystone of definition.keystones) {
+        runeCount += 1
+        expect(keystone.icon.startsWith('perk-images/')).toBe(true)
+        expect(keystone.description.length).toBeGreaterThan(0)
+        expect(runeIconUrl(keystone.riotId)).toBe(`${DD}${keystone.icon}`)
+        expect(runeIconFallbackUrl(keystone.riotId)).toBe(`${CD}${keystone.icon.toLowerCase()}`)
+        expect(runeOptionByRiotId(keystone.riotId)?.rowIndex).toBe(-1)
+        expect(runeDisplayNameOf(keystone.riotId)).toBe(keystone.name)
+      }
+      for (const [rowIndex, row] of definition.rows.entries()) {
+        for (const option of row) {
+          runeCount += 1
+          expect(option.icon.startsWith('perk-images/')).toBe(true)
+          expect(option.description.length).toBeGreaterThan(0)
+          expect(runeIconUrl(option.riotId)).toBe(`${DD}${option.icon}`)
+          expect(runeIconFallbackUrl(option.riotId)).toBe(`${CD}${option.icon.toLowerCase()}`)
+          expect(runeOptionByRiotId(option.riotId)?.rowIndex).toBe(rowIndex)
+        }
+      }
+    }
+    // 精密 13 + 主宰 12 + 巫术 13 + 坚决 12 + 启迪 12 = 62 枚符文
+    expect(runeCount).toBe(62)
+    expect(runeOptionByRiotId(5008)).toBeNull()
+
+    for (const row of STAT_SHARD_ROWS) {
+      for (const shard of row) {
+        expect(shard.icon.startsWith('perk-images/StatMods/')).toBe(true)
+        expect(shard.short.length).toBeGreaterThan(0)
+        expect(shard.description.length).toBeGreaterThan(0)
+        expect(runeIconUrl(shard.id)).toBe(`${DD}${shard.icon}`)
+        expect(runeIconFallbackUrl(shard.id)).toBe(`${CD}${shard.icon.toLowerCase()}`)
+        expect(runeDescriptionOf(shard.id)).toBe(shard.description)
+        expect(runeDisplayNameOf(shard.id)).toBe(shard.name)
+      }
+    }
+    expect(runeIconUrl(123456)).toBe('')
+    expect(runeIconFallbackUrl(123456)).toBe('')
+    expect(runeDisplayNameOf(123456)).toBe('符文 #123456')
+
+    // 全部合法符文 / 碎片 / 系别 ID 都映射到真实图标（0 缺图）
+    for (const id of VALID_RUNE_PERK_IDS) {
+      expect(runeIconUrl(id)).not.toBe('')
+      expect(runeIconFallbackUrl(id)).not.toBe('')
+    }
+    expect(VALID_RUNE_PERK_IDS.size).toBe(74)
   })
 })
 
@@ -209,6 +305,225 @@ describe('buildRunePageInput', () => {
 
     expect(() =>
       buildRunePageInput('阿狸', build, defaults.primary, defaults.sub, [9999, 5010, 5011]),
+    ).toThrow(/属性碎片/)
+  })
+})
+
+describe('buildCustomRunePageInput', () => {
+  it('自由组合主副系生成 9 枚合法 Riot Perk ID 与正确页名', () => {
+    const page = buildCustomRunePageInput(
+      '金克丝',
+      '致命节奏 · 巫术',
+      8000,
+      8200,
+      [8008, 8009, 9105, 8014],
+      [8226, 8210],
+      [5005, 5010, 5011],
+    )
+    expect(page).toEqual({
+      name: 'Akari · 金克丝 - 致命节奏 · 巫术',
+      primaryStyleId: 8000,
+      subStyleId: 8200,
+      selectedPerkIds: [8008, 8009, 9105, 8014, 8226, 8210, 5005, 5010, 5011],
+    })
+  })
+
+  it('支持 5 条系别任意主副组合（含 16.24.1 新基石 8992 与新符文 8224）', () => {
+    const styleIds = [8000, 8100, 8200, 8400, 8300]
+    const primaryIdsByStyle: Record<number, [number, number, number, number]> = {
+      8000: [8010, 9101, 9104, 8014],
+      8100: [8112, 8126, 8137, 8106],
+      8200: [8992, 8224, 8210, 8237],
+      8400: [8437, 8446, 8429, 8451],
+      8300: [8369, 8306, 8313, 8347],
+    }
+    const secondaryIdsByStyle: Record<number, [number, number]> = {
+      8000: [9111, 8299],
+      8100: [8126, 8135],
+      8200: [8226, 8210],
+      8400: [8444, 8453],
+      8300: [8306, 8347],
+    }
+
+    for (const primaryStyleId of styleIds) {
+      for (const subStyleId of styleIds) {
+        if (primaryStyleId === subStyleId) continue
+        const primary = primaryIdsByStyle[primaryStyleId]
+        const secondary = secondaryIdsByStyle[subStyleId]
+        if (!primary || !secondary) throw new Error('测试数据缺失')
+        const page = buildCustomRunePageInput(
+          '李青',
+          '自由组合',
+          primaryStyleId,
+          subStyleId,
+          primary,
+          secondary,
+          [5008, 5010, 5011],
+        )
+        expect(page.selectedPerkIds).toHaveLength(9)
+        expect(page.primaryStyleId).toBe(primaryStyleId)
+        expect(page.subStyleId).toBe(subStyleId)
+        expect(page.selectedPerkIds.slice(0, 4)).toEqual(primary)
+        expect(page.selectedPerkIds.slice(4, 6)).toEqual(secondary)
+        expect(page.selectedPerkIds.slice(6)).toEqual([5008, 5010, 5011])
+        for (const id of page.selectedPerkIds) {
+          expect(RIOT_RUNE_IDS.has(id) || RIOT_SHARD_IDS.has(id)).toBe(true)
+        }
+      }
+    }
+  })
+
+  it('严格校验主副系合法性、排布与 9 枚 Perk ID', () => {
+    // 主副系相同
+    expect(() =>
+      buildCustomRunePageInput(
+        '阿狸',
+        '无效',
+        8000,
+        8000,
+        [8010, 9101, 9104, 8014],
+        [9111, 8299],
+        [5008, 5010, 5011],
+      ),
+    ).toThrow(/同一条符文系/)
+
+    // 未知主系 / 副系
+    expect(() =>
+      buildCustomRunePageInput(
+        '阿狸',
+        '无效',
+        9999,
+        8100,
+        [8010, 9101, 9104, 8014],
+        [8126, 8135],
+        [5008, 5010, 5011],
+      ),
+    ).toThrow(/主系/)
+    expect(() =>
+      buildCustomRunePageInput(
+        '阿狸',
+        '无效',
+        8000,
+        9999,
+        [8010, 9101, 9104, 8014],
+        [8126, 8135],
+        [5008, 5010, 5011],
+      ),
+    ).toThrow(/副系/)
+
+    // 基石不属于主系
+    expect(() =>
+      buildCustomRunePageInput(
+        '阿狸',
+        '无效',
+        8000,
+        8100,
+        [8112, 9101, 9104, 8014],
+        [8126, 8135],
+        [5008, 5010, 5011],
+      ),
+    ).toThrow(/基石/)
+
+    // 主系数量错误
+    expect(() =>
+      buildCustomRunePageInput(
+        '阿狸',
+        '无效',
+        8000,
+        8100,
+        [8010, 9101, 9104],
+        [8126, 8135],
+        [5008, 5010, 5011],
+      ),
+    ).toThrow(/4 个/)
+
+    // 主系排符文不属于对应排
+    expect(() =>
+      buildCustomRunePageInput(
+        '阿狸',
+        '无效',
+        8000,
+        8100,
+        [8010, 9104, 9101, 8014],
+        [8126, 8135],
+        [5008, 5010, 5011],
+      ),
+    ).toThrow(/主系第 1 排/)
+
+    // 副系数量不是 2
+    expect(() =>
+      buildCustomRunePageInput(
+        '阿狸',
+        '无效',
+        8000,
+        8100,
+        [8010, 9101, 9104, 8014],
+        [8126],
+        [5008, 5010, 5011],
+      ),
+    ).toThrow(/2 个/)
+
+    // 副系来自同一排
+    expect(() =>
+      buildCustomRunePageInput(
+        '阿狸',
+        '无效',
+        8000,
+        8200,
+        [8010, 9101, 9104, 8014],
+        [8224, 8226],
+        [5008, 5010, 5011],
+      ),
+    ).toThrow(/不同排/)
+
+    // 副系符文不属于副系
+    expect(() =>
+      buildCustomRunePageInput(
+        '阿狸',
+        '无效',
+        8000,
+        8200,
+        [8010, 9101, 9104, 8014],
+        [8126, 8135],
+        [5008, 5010, 5011],
+      ),
+    ).toThrow(/副系/)
+
+    // 副系选了基石符文
+    expect(() =>
+      buildCustomRunePageInput(
+        '阿狸',
+        '无效',
+        8000,
+        8200,
+        [8010, 9101, 9104, 8014],
+        [8229, 8210],
+        [5008, 5010, 5011],
+      ),
+    ).toThrow(/副系/)
+
+    // 属性碎片非法 / 排错
+    expect(() =>
+      buildCustomRunePageInput(
+        '阿狸',
+        '无效',
+        8000,
+        8200,
+        [8010, 9101, 9104, 8014],
+        [8226, 8210],
+        [5008, 5005, 5011],
+      ),
+    ).toThrow(/属性碎片/)
+    expect(() =>
+      buildCustomRunePageInput(
+        '阿狸',
+        '无效',
+        8000,
+        8200,
+        [8010, 9101, 9104, 8014],
+        [8226, 8210],
+        [5008, 5010],
+      ),
     ).toThrow(/属性碎片/)
   })
 })

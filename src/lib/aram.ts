@@ -1539,7 +1539,7 @@ const PREVIEW_SKILL_ORDERS: Readonly<Record<string, readonly string[]>> = {
   SUPPORT: ['W', 'Q', 'E'],
 }
 
-function previewPrimaryRole(championId: number): string {
+export function previewPrimaryRole(championId: number): string {
   const champion = championById(championId)
   const roles = previewRolesFor(championId, champion?.alias)
   return roles[0] ?? 'MAGE'

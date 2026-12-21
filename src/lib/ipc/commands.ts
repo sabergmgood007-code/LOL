@@ -7,6 +7,8 @@ import type {
   AramTierList,
   AssetVersion,
   AugmentRecord,
+  BuildMode,
+  ChampionBuild,
   ChampionRecord,
   ChampSelectSummary,
   ClientSnapshot,
@@ -64,6 +66,15 @@ export const assetsCommands = {
   versions: () => invoke<AssetVersion[]>('assets_get_versions'),
   listChampions: () => invoke<ChampionRecord[]>('assets_list_champions'),
   syncChampions: () => invoke<SyncReport>('assets_sync_champions'),
+}
+
+export const championCommands = {
+  build: (params: {
+    championId: number
+    mode?: BuildMode
+    position?: string | null
+    forceRefresh?: boolean
+  }) => invoke<ChampionBuild>('champion_get_build', params),
 }
 
 export const aramCommands = {

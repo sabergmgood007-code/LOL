@@ -2,7 +2,7 @@ use super::{AssetManager, SyncReport};
 use companion_model::{Error, Result, aram::*, now_ms};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 const OP: &str = "https://lol-api-champion.op.gg/api/global/champions";
 const DRAGON: &str = "https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global";
@@ -104,6 +104,55 @@ impl AssetManager {
             return self.list_augments(false);
         }
         Ok(records)
+    }
+
+    pub async fn champion_build(
+        &self,
+        champion_id: i64,
+        mode: &str,
+        position: Option<&str>,
+        force_refresh: bool,
+    ) -> Result<ChampionBuild> {
+        if champion_id <= 0 {
+            return Err(Error::Asset("无效英雄 ID".into()));
+        }
+        let (mode, target, available) = if mode.trim().eq_ignore_ascii_case("aram") {
+            ("aram", String::from("ARAM"), vec![String::from("ARAM")])
+        } else {
+            let positions = self
+                .cached("opgg.ranked.positions", force_refresh, async {
+                    ranked_positions(&self.get_text(&format!("{OP}/ranked")).await?)
+                })
+                .await
+                .unwrap_or_default()
+                .remove(&champion_id)
+                .unwrap_or_default();
+            let target = position
+                .and_then(normalize_position)
+                .filter(|p| positions.is_empty() || positions.iter().any(|v| v == p))
+                .or_else(|| positions.first().map(String::as_str))
+                .unwrap_or("MID")
+                .to_owned();
+            ("ranked", target, positions)
+        };
+        let path = if mode == "aram" {
+            "none".into()
+        } else {
+            target.to_ascii_lowercase()
+        };
+        let key = format!("opgg.{mode}.build.{champion_id}.{path}");
+        let mut result = self
+            .cached(&key, force_refresh, async {
+                let body = self
+                    .get_text(&format!("{OP}/{mode}/{champion_id}/{path}"))
+                    .await?;
+                parse_champion_build(champion_id, mode, &target, &body)
+            })
+            .await?;
+        if !available.is_empty() {
+            result.available_positions = available;
+        }
+        Ok(result)
     }
 
     pub async fn aram_champion_build(
@@ -243,7 +292,95 @@ fn tier_list(body: &str) -> Result<AramTierList> {
 
 fn build(champion_id: i64, body: &str) -> Result<AramChampionBuild> {
     let json: Value = serde_json::from_str(body)?;
+    build_data(champion_id, &json["data"])
+}
+
+fn normalize_position(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_uppercase().as_str() {
+        "TOP" => Some("TOP"),
+        "JUNGLE" => Some("JUNGLE"),
+        "MID" | "MIDDLE" => Some("MID"),
+        "ADC" | "BOTTOM" | "BOT" => Some("ADC"),
+        "SUPPORT" | "UTILITY" => Some("SUPPORT"),
+        _ => None,
+    }
+}
+
+fn ranked_positions(body: &str) -> Result<BTreeMap<i64, Vec<String>>> {
+    let json: Value = serde_json::from_str(body)?;
+    let mut map = BTreeMap::new();
+    for row in rows(&json["data"]) {
+        let Some(id) = row["id"].as_i64().filter(|id| *id > 0) else {
+            continue;
+        };
+        let mut positions = Vec::new();
+        for name in rows(&row["positions"])
+            .iter()
+            .filter_map(|p| normalize_position(string(&p["name"])))
+        {
+            if !positions.iter().any(|p| p == name) {
+                positions.push(name.to_owned());
+            }
+        }
+        if !positions.is_empty() {
+            map.insert(id, positions);
+        }
+    }
+    if map.is_empty() {
+        return Err(Error::Asset("排位分路列表为空".into()));
+    }
+    Ok(map)
+}
+
+fn parse_champion_build(
+    champion_id: i64,
+    mode: &str,
+    position: &str,
+    body: &str,
+) -> Result<ChampionBuild> {
+    let json: Value = serde_json::from_str(body)?;
     let d = &json["data"];
+    let mut b = build_data(champion_id, d)?;
+    b.rune_options.sort_by(|a, b| {
+        b.pick_rate
+            .total_cmp(&a.pick_rate)
+            .then_with(|| b.win_rate.total_cmp(&a.win_rate))
+    });
+    for options in [
+        &mut b.summoner_spells,
+        &mut b.starter_items,
+        &mut b.boots,
+        &mut b.core_items,
+    ] {
+        options.truncate(4);
+    }
+    Ok(ChampionBuild {
+        champion_id,
+        mode: mode.into(),
+        position: position.into(),
+        available_positions: vec![position.into()],
+        source: format!("opgg-{mode}"),
+        updated_at: b.updated_at,
+        win_rate: b.win_rate,
+        pick_rate: b.pick_rate,
+        kda: b.kda,
+        tier: b.tier,
+        rank: b.rank,
+        summoner_spells: b.summoner_spells,
+        starter_items: b.starter_items,
+        boots: b.boots,
+        core_items: b.core_items,
+        skill_order: b.skill_order,
+        skill_level_order: rows(&d["skill_masteries"][0]["builds"][0]["order"])
+            .iter()
+            .take(15)
+            .map(|v| string(v).to_owned())
+            .collect(),
+        rune_options: b.rune_options,
+    })
+}
+
+fn build_data(champion_id: i64, d: &Value) -> Result<AramChampionBuild> {
     let mut summary = d["summary"].clone();
     if summary["id"].is_null() && summary.is_object() {
         summary["id"] = champion_id.into()
@@ -528,6 +665,107 @@ fn augment_groups(body: &str, records: &[AugmentRecord]) -> Result<AramAugmentGr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+
+    fn position_aliases() {
+        for (input, expected) in [
+            ("middle", "MID"),
+            ("bottom", "ADC"),
+            ("bot", "ADC"),
+            ("utility", "SUPPORT"),
+            ("jungle", "JUNGLE"),
+            (" Top ", "TOP"),
+        ] {
+            assert_eq!(normalize_position(input), Some(expected));
+        }
+        assert_eq!(normalize_position("none"), None);
+    }
+
+    #[test]
+    fn parses_ranked_positions() {
+        let map=ranked_positions(r#"{"data":[{"id":103,"positions":[{"name":"middle"},{"name":"MID"},{"name":"support"},{"name":"unknown"}]}]}"#).unwrap();
+        assert_eq!(map[&103], ["MID", "SUPPORT"]);
+        assert!(ranked_positions(r#"{"data":[]}"#).is_err());
+    }
+
+    #[test]
+    fn parses_champion_build() {
+        use serde_json::json;
+        let rune = |pick, win| json!({"primary_page_id":8100,"secondary_page_id":8000,"primary_rune_ids":[8128,8126,8140,8106],"secondary_rune_ids":[8009,8014],"stat_mod_ids":[5008,5008,5001],"pick_rate":pick,"win":win,"play":10});
+        let mut invalid = rune(0.9, 10);
+        invalid["stat_mod_ids"] = json!([5008]);
+        let body = json!({"data":{
+        "summary":{"average_stats":{"win_rate":0.51,"pick_rate":0.1,"kda":2.5,"tier_data":{"tier":2,"rank":7}}},
+        "runes":[rune(0.1,9),invalid,rune(0.3,4),rune(0.3,6)],
+        "skill_masteries":[{"ids":["Q","W","E"],"builds":[{"order":["W","Q","E","Q","Q","R"]}]}],
+        "core_items":[{"ids":[3118,3020]}],"summoner_spells":[{"ids":[4,14]}]
+        }});
+        let b = parse_champion_build(103, "ranked", "MID", &body.to_string()).unwrap();
+        assert_eq!(
+            (b.win_rate, b.pick_rate, b.kda, b.tier, b.rank),
+            (0.51, 0.1, 2.5, 2, 7)
+        );
+        assert_eq!(b.skill_order, ["Q", "W", "E"]);
+        assert_eq!(b.skill_level_order, ["W", "Q", "E", "Q", "Q", "R"]);
+        assert_eq!(b.core_items[0].ids, [3118, 3020]);
+        assert_eq!(b.summoner_spells[0].ids, [4, 14]);
+        assert_eq!(
+            b.rune_options
+                .iter()
+                .map(|r| r.win_rate)
+                .collect::<Vec<_>>(),
+            [0.6, 0.4, 0.9]
+        );
+        assert_eq!(
+            b.rune_options[0].selected_perk_ids,
+            [8128, 8126, 8140, 8106, 8009, 8014, 5008, 5008, 5001]
+        );
+    }
+
+    #[tokio::test]
+    async fn cached_ranked_position_selection() {
+        let m = manager();
+        m.storage
+            .set_meta_cache("opgg.ranked.positions", r#"{"103":["MID","SUPPORT"]}"#)
+            .unwrap();
+        for (input, pos) in [("top", "MID"), ("utility", "SUPPORT")] {
+            let key = format!("opgg.ranked.build.103.{}", pos.to_ascii_lowercase());
+            m.storage
+                .set_meta_cache(&key, &serde_json::json!({"position":pos}).to_string())
+                .unwrap();
+            let b = m.champion_build(103, "", Some(input), false).await.unwrap();
+            assert_eq!(b.position, pos);
+            assert_eq!(b.available_positions, ["MID", "SUPPORT"]);
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires OP.GG"]
+    async fn live_ranked_build() {
+        let m = manager();
+        for (id, mode) in [(103, "ranked"), (64, "ranked"), (103, "aram")] {
+            let b = m.champion_build(id, mode, None, true).await.unwrap();
+            println!(
+                "{id} {mode} {} {:?} runes={} core={} levels={:?}",
+                b.position,
+                b.available_positions,
+                b.rune_options.len(),
+                b.core_items.len(),
+                b.skill_level_order
+            );
+            assert!(b.available_positions.contains(&b.position));
+            assert!(
+                !b.rune_options.is_empty() && !b.core_items.is_empty() && !b.skill_order.is_empty()
+            );
+            assert!(
+                b.rune_options
+                    .iter()
+                    .all(|r| r.selected_perk_ids.len() == 9)
+            );
+            assert_eq!(b.skill_level_order.len(), 15);
+        }
+    }
 
     #[test]
     fn render_description() {

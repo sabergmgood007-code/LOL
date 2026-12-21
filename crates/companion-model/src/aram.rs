@@ -141,3 +141,33 @@ pub struct AramChampionBuild {
     pub augments: AramAugmentGroups,
     pub augment_stats_source: String, // "opgg-arena-ref" 或 "none"
 }
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ChampionBuild {
+    pub champion_id: i64,
+    /// "ranked" | "aram"
+    pub mode: String,
+    /// "TOP" | "JUNGLE" | "MID" | "ADC" | "SUPPORT" | "ARAM"
+    pub position: String,
+    /// 该英雄在排位模式有数据的分路（如 ["MID", "SUPPORT"]）；ARAM 固定 ["ARAM"]
+    pub available_positions: Vec<String>,
+    pub updated_at: i64,
+    /// "opgg-ranked" | "opgg-aram"
+    pub source: String,
+    pub win_rate: f64,
+    pub pick_rate: f64,
+    pub kda: f64,
+    pub tier: u8,
+    pub rank: u32,
+    pub summoner_spells: Vec<AramItemOption>,
+    pub starter_items: Vec<AramItemOption>,
+    pub boots: Vec<AramItemOption>,
+    pub core_items: Vec<AramItemOption>,
+    /// 主副加点顺序，如 ["Q", "W", "E"]
+    pub skill_order: Vec<String>,
+    /// 1..15 级逐级加点顺序（取 skill_masteries[0].builds[0].order），如 ["W","Q","E","Q","Q","R",...]
+    pub skill_level_order: Vec<String>,
+    /// 真实 OP.GG 推荐符文页列表（每套含 9 个真实 Riot Perk ID），按选取率/胜率排序
+    pub rune_options: Vec<AramRuneOption>,
+}

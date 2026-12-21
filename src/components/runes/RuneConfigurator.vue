@@ -3,47 +3,56 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 
 import AppIcon from '@/components/icons/AppIcon.vue'
+import RuneIcon from '@/components/runes/RuneIcon.vue'
+import { formatRate } from '@/lib/aram'
+import { championSquareUrl, handleImageError } from '@/lib/assets'
 import {
-  championSquareUrl,
-  handleImageError,
-  itemIconFallbackUrl,
-  itemIconUrl,
-  spellIconUrl,
-} from '@/lib/assets'
+  BUILD_MODE_LABELS,
+  RANKED_POSITIONS,
+  isPreviewBuild,
+  normalizeAssignedPosition,
+  positionLabel,
+} from '@/lib/builds'
 import { CHAMPIONS, championById, championByAlias } from '@/lib/champions'
-import { FALLBACK_CHAMPIONS, itemName, spellName } from '@/lib/demo'
+import { FALLBACK_CHAMPIONS } from '@/lib/demo'
 import { clientCommands } from '@/lib/ipc/commands'
 import { toIpcError } from '@/lib/ipc/errors'
 import {
   DEFAULT_SHARDS,
-  RUNE_BUILDS,
+  RUNE_PATHS,
+  RUNE_PATH_LIST,
   STAT_SHARD_ROWS,
   STAT_SHARD_ROW_LABELS,
-  buildRunePageInput,
-  getRuneBuild,
-  type RuneBuildId,
-  type RuneOption,
-  type RuneShardSelection,
+  buildCustomRunePageInput,
+  runeDisplayNameOf,
+  runeOptionByRiotId,
+  runePathByRiotId,
+  type RunePathDefinition,
+  type RunePathId,
 } from '@/lib/runes'
 import { useAssetsStore } from '@/stores/assets'
 import { useAutomationStore } from '@/stores/automation'
+import { useBuildsStore } from '@/stores/builds'
 import { useClientStore } from '@/stores/client'
-import type { ChampionRecord, RunePageInput } from '@/types/ipc'
+import type { AramRuneOption, BuildMode, ChampionRecord, RunePageInput } from '@/types/ipc'
 
 const championAlias = defineModel<string>('championAlias', { default: 'Ahri' })
+const mode = defineModel<BuildMode>('mode', { default: 'ranked' })
+const position = defineModel<string | null>('position', { default: null })
 
 const assetsStore = useAssetsStore()
 const {
   champions,
   loading: championsLoading,
-  usingFallback,
-  championVersion,
+  usingFallback: championsUsingFallback,
 } = storeToRefs(assetsStore)
 
 const clientStore = useClientStore()
 const { champSelect, isConnected } = storeToRefs(clientStore)
 const automationStore = useAutomationStore()
 const { autoRunes } = storeToRefs(automationStore)
+const buildsStore = useBuildsStore()
+const { error: buildError } = storeToRefs(buildsStore)
 
 onMounted(() => {
   void assetsStore.loadChampions()
@@ -55,6 +64,8 @@ const DEFAULT_CHAMPION: ChampionRecord = FALLBACK_CHAMPIONS[0] ?? {
   alias: 'Ahri',
   name: '阿狸',
 }
+
+const MODE_OPTIONS: readonly BuildMode[] = ['ranked', 'aram']
 
 /** 后端英雄表就绪时用真实表，否则退回内置英雄静态表（完整 173 位） */
 const searchableChampions = computed<ChampionRecord[]>(() =>
@@ -116,95 +127,464 @@ function onDocumentPointerDown(event: PointerEvent) {
 
 onMounted(() => document.addEventListener('pointerdown', onDocumentPointerDown))
 
-// —— 符文流派与可点击符文树 ——
+// —— 实时构筑加载（championId + mode + position） ——
 
-const buildId = ref<RuneBuildId>('pro')
-const build = computed(() => getRuneBuild(buildId.value))
+const requestedPosition = computed<string | null>(() => {
+  if (mode.value === 'aram') return null
+  const current = position.value
+  if (!current || current === 'ARAM') return null
+  return current
+})
 
-const selectedKeystone = ref('')
-const selectedPrimaryRows = ref<string[]>([])
-/** 副系 3 排，每排可为空；Riot 规则为 3 排中选 2 排 */
-const selectedSecondaryRows = ref<Array<string | null>>([])
-const selectedShards = ref<RuneShardSelection>([...DEFAULT_SHARDS] as [number, number, number])
+const currentBuild = computed(() =>
+  buildsStore.buildOf(selectedChampion.value.id, mode.value, requestedPosition.value),
+)
+const buildLoading = computed(() =>
+  buildsStore.isLoading(selectedChampion.value.id, mode.value, requestedPosition.value),
+)
+const previewBuild = computed(() => isPreviewBuild(currentBuild.value))
 
-function resetRuneSelections() {
-  const current = build.value
-  selectedKeystone.value = current.primary.keystones[0]?.id ?? ''
-  selectedPrimaryRows.value = current.primary.rows.map((row) => row[0]?.id ?? '')
-  selectedSecondaryRows.value = current.secondary.rows.map((row, index) =>
-    index < 2 ? (row[0]?.id ?? null) : null,
+const positionChoices = computed<string[]>(() => {
+  const positions = (currentBuild.value?.availablePositions ?? []).filter(
+    (item) => item !== 'ARAM',
+  )
+  return positions.length > 0 ? positions : [...RANKED_POSITIONS]
+})
+
+const activePosition = computed(() => {
+  if (mode.value === 'aram') return 'ARAM'
+  return requestedPosition.value ?? currentBuild.value?.position ?? 'MID'
+})
+
+let loadSeq = 0
+
+watch(
+  () => [selectedChampion.value.id, mode.value, requestedPosition.value] as const,
+  async ([championId, currentMode, requested]) => {
+    if (!championId || championId <= 0) return
+    const seq = ++loadSeq
+    const result = await buildsStore.loadBuild({
+      championId,
+      mode: currentMode,
+      position: requested,
+    })
+    if (seq !== loadSeq || !result) return
+    // 用户当前显式分路不在该英雄可选分路内时，自动回落到后端返回的默认分路
+    if (
+      currentMode === 'ranked' &&
+      requested &&
+      result.availablePositions.length > 0 &&
+      !result.availablePositions.includes(requested) &&
+      result.position &&
+      result.position !== requested
+    ) {
+      position.value = result.position
+    }
+  },
+  { immediate: true },
+)
+
+const refreshing = ref(false)
+
+async function refreshBuild() {
+  if (refreshing.value || buildLoading.value) return
+  refreshing.value = true
+  try {
+    await buildsStore.refreshBuild({
+      championId: selectedChampion.value.id,
+      mode: mode.value,
+      position: requestedPosition.value,
+    })
+  } finally {
+    refreshing.value = false
+  }
+}
+
+function setMode(next: BuildMode) {
+  mode.value = next
+}
+
+function selectPosition(next: string) {
+  position.value = next
+}
+
+// —— 符文选择状态（自由可编辑真图标符文树） ——
+
+interface RuneSelection {
+  primaryStyleId: number
+  keystoneId: number
+  primaryRows: [number, number, number]
+  secondaryStyleId: number
+  secondaryRows: [number | null, number | null, number | null]
+  /** 副系已选排的先后顺序，用于 3 选 2 满额时自动顶替更早选择的一排 */
+  secondaryPickOrder: number[]
+  shardIds: [number, number, number]
+}
+
+function resolvePath(styleId: number): RunePathDefinition {
+  return runePathByRiotId(styleId) ?? RUNE_PATHS.precision
+}
+
+function alternatePath(excludeRiotId: number): RunePathDefinition {
+  return (
+    RUNE_PATH_LIST.find((definition) => definition.path.riotId !== excludeRiotId) ??
+    RUNE_PATHS.domination
   )
 }
 
-watch(buildId, resetRuneSelections, { immediate: true })
+function pathOf(styleId: number): RunePathDefinition {
+  return resolvePath(styleId)
+}
 
-function selectPrimaryRow(rowIndex: number, optionId: string) {
-  const next = [...selectedPrimaryRows.value]
-  next[rowIndex] = optionId
-  selectedPrimaryRows.value = next
+function createDefaultSelection(
+  primaryStyleId = 8000,
+  secondaryStyleId = 8100,
+  shardIds: readonly [number, number, number] = DEFAULT_SHARDS,
+): RuneSelection {
+  const primary = pathOf(primaryStyleId)
+  const secondaryCandidate = runePathByRiotId(secondaryStyleId)
+  const secondary =
+    secondaryCandidate && secondaryCandidate.path.riotId !== primary.path.riotId
+      ? secondaryCandidate
+      : alternatePath(primary.path.riotId)
+  return {
+    primaryStyleId: primary.path.riotId,
+    keystoneId: primary.keystones[0]?.riotId ?? 8010,
+    primaryRows: [
+      primary.rows[0]?.[0]?.riotId ?? 9101,
+      primary.rows[1]?.[0]?.riotId ?? 9104,
+      primary.rows[2]?.[0]?.riotId ?? 8014,
+    ],
+    secondaryStyleId: secondary.path.riotId,
+    secondaryRows: [
+      secondary.rows[0]?.[0]?.riotId ?? null,
+      secondary.rows[1]?.[0]?.riotId ?? null,
+      null,
+    ],
+    secondaryPickOrder: [0, 1],
+    shardIds: [shardIds[0], shardIds[1], shardIds[2]],
+  }
+}
+
+/** 把后端的 9 枚 Riot Perk ID 规范化为可编辑选择，任何非法/缺失项都安全回落到默认值 */
+function selectionFromOption(option: AramRuneOption): RuneSelection {
+  const primary = pathOf(option.primaryStyleId)
+  const secondaryCandidate = runePathByRiotId(option.subStyleId)
+  const secondary =
+    secondaryCandidate && secondaryCandidate.path.riotId !== primary.path.riotId
+      ? secondaryCandidate
+      : alternatePath(primary.path.riotId)
+  const selection = createDefaultSelection(primary.path.riotId, secondary.path.riotId)
+  const [keystoneId, row0, row1, row2, subA, subB, shard0, shard1, shard2] =
+    option.selectedPerkIds
+
+  if (keystoneId !== undefined && primary.keystones.some((item) => item.riotId === keystoneId)) {
+    selection.keystoneId = keystoneId
+  }
+  const primaryRowIds = [row0, row1, row2]
+  primaryRowIds.forEach((perkId, rowIndex) => {
+    if (perkId === undefined) return
+    if (primary.rows[rowIndex]?.some((item) => item.riotId === perkId)) {
+      if (rowIndex === 0) selection.primaryRows[0] = perkId
+      else if (rowIndex === 1) selection.primaryRows[1] = perkId
+      else if (rowIndex === 2) selection.primaryRows[2] = perkId
+    }
+  })
+
+  const secondaryRows: [number | null, number | null, number | null] = [null, null, null]
+  const pickOrder: number[] = []
+  for (const perkId of [subA, subB]) {
+    if (perkId === undefined) continue
+    const lookup = runeOptionByRiotId(perkId)
+    if (
+      !lookup ||
+      lookup.path.path.riotId !== secondary.path.riotId ||
+      lookup.rowIndex < 0 ||
+      lookup.rowIndex > 2
+    ) {
+      continue
+    }
+    if (secondaryRows[lookup.rowIndex] !== null) continue
+    secondaryRows[lookup.rowIndex] = perkId
+    pickOrder.push(lookup.rowIndex)
+  }
+  // 副系不足 2 个时按排顺序补齐，保证始终满足 3 选 2
+  for (const rowIndex of [0, 1, 2]) {
+    if (pickOrder.length >= 2) break
+    if (secondaryRows[rowIndex] !== null) continue
+    const fallbackId = secondary.rows[rowIndex]?.[0]?.riotId ?? null
+    if (fallbackId === null) continue
+    secondaryRows[rowIndex] = fallbackId
+    pickOrder.push(rowIndex)
+  }
+  selection.secondaryRows = secondaryRows
+  selection.secondaryPickOrder = pickOrder.slice(0, 2)
+
+  const shards: [number, number, number] = [...selection.shardIds]
+  const shardCandidates = [shard0, shard1, shard2]
+  shardCandidates.forEach((shardId, rowIndex) => {
+    if (shardId === undefined) return
+    if (STAT_SHARD_ROWS[rowIndex]?.some((item) => item.id === shardId)) {
+      if (rowIndex === 0) shards[0] = shardId
+      else if (rowIndex === 1) shards[1] = shardId
+      else if (rowIndex === 2) shards[2] = shardId
+    }
+  })
+  selection.shardIds = shards
+  return selection
+}
+
+const selection = ref<RuneSelection>(createDefaultSelection())
+
+// —— 推荐符文方案（Top 4） ——
+
+const runeOptions = computed<AramRuneOption[]>(() => {
+  const list = (currentBuild.value?.runeOptions ?? []).filter(
+    (option) => option.selectedPerkIds.length === 9,
+  )
+  return [...list]
+    .sort((a, b) => b.winRate - a.winRate || b.pickRate - a.pickRate)
+    .slice(0, 4)
+})
+
+const activeOptionIndex = ref(0)
+
+const activeOption = computed<AramRuneOption | null>(
+  () => runeOptions.value[activeOptionIndex.value] ?? null,
+)
+
+const activeOptionSelection = computed<RuneSelection | null>(() =>
+  activeOption.value ? selectionFromOption(activeOption.value) : null,
+)
+
+const customized = computed(() => {
+  const target = activeOptionSelection.value
+  if (!target) return false
+  const current = selection.value
+  return (
+    current.primaryStyleId !== target.primaryStyleId ||
+    current.secondaryStyleId !== target.secondaryStyleId ||
+    current.keystoneId !== target.keystoneId ||
+    current.primaryRows.some((id, index) => id !== target.primaryRows[index]) ||
+    current.secondaryRows.some(
+      (id, index) => (id ?? 0) !== (target.secondaryRows[index] ?? 0),
+    ) ||
+    current.shardIds.some((id, index) => id !== target.shardIds[index])
+  )
+})
+
+// 新英雄 / 新模式 / 新分路的数据到达时，自动载入 Top 1 推荐方案
+watch(
+  () => currentBuild.value,
+  (build) => {
+    if (!build) return
+    const first = runeOptions.value[0]
+    activeOptionIndex.value = 0
+    selection.value = first
+      ? selectionFromOption(first)
+      : createDefaultSelection(
+          mode.value === 'aram' ? 8100 : 8000,
+          mode.value === 'aram' ? 8000 : 8100,
+        )
+  },
+  { immediate: true },
+)
+
+function optionTitle(option: AramRuneOption): string {
+  const keystoneId = option.selectedPerkIds[0] ?? 0
+  return `${runeDisplayNameOf(keystoneId)} · ${runeDisplayNameOf(option.subStyleId)}`
+}
+
+function pickOption(index: number) {
+  const option = runeOptions.value[index]
+  if (!option) return
+  activeOptionIndex.value = index
+  selection.value = selectionFromOption(option)
+}
+
+function resetToActiveOption() {
+  const target = activeOptionSelection.value
+  if (!target) return
+  selection.value = { ...target, secondaryPickOrder: [...target.secondaryPickOrder] }
+}
+
+// —— 主系编辑 ——
+
+const primaryPathId = computed<RunePathId>(() => pathOf(selection.value.primaryStyleId).path.id)
+const secondaryPathId = computed<RunePathId>(
+  () => pathOf(selection.value.secondaryStyleId).path.id,
+)
+const primaryPath = computed<RunePathDefinition>(() =>
+  pathOf(selection.value.primaryStyleId),
+)
+const secondaryPath = computed<RunePathDefinition>(() =>
+  pathOf(selection.value.secondaryStyleId),
+)
+const secondaryPathChoices = computed<RunePathDefinition[]>(() =>
+  RUNE_PATH_LIST.filter(
+    (definition) => definition.path.riotId !== selection.value.primaryStyleId,
+  ),
+)
+
+function firstRowDefaults(path: RunePathDefinition): [number, number, number] {
+  return [
+    path.rows[0]?.[0]?.riotId ?? 0,
+    path.rows[1]?.[0]?.riotId ?? 0,
+    path.rows[2]?.[0]?.riotId ?? 0,
+  ]
+}
+
+function selectPrimaryPath(pathId: RunePathId) {
+  const path = RUNE_PATHS[pathId]
+  const current = selection.value
+  if (current.primaryStyleId === path.path.riotId) return
+  // 新主系若与当前副系相同，则主副系互换
+  const nextSecondary =
+    current.secondaryStyleId === path.path.riotId
+      ? pathOf(current.primaryStyleId)
+      : pathOf(current.secondaryStyleId)
+  selection.value = {
+    primaryStyleId: path.path.riotId,
+    keystoneId: path.keystones[0]?.riotId ?? current.keystoneId,
+    primaryRows: firstRowDefaults(path),
+    secondaryStyleId: nextSecondary.path.riotId,
+    secondaryRows: [
+      nextSecondary.rows[0]?.[0]?.riotId ?? null,
+      nextSecondary.rows[1]?.[0]?.riotId ?? null,
+      null,
+    ],
+    secondaryPickOrder: [0, 1],
+    shardIds: [...current.shardIds],
+  }
+}
+
+function selectSecondaryPath(pathId: RunePathId) {
+  const path = RUNE_PATHS[pathId]
+  const current = selection.value
+  if (path.path.riotId === current.primaryStyleId) return
+  if (path.path.riotId === current.secondaryStyleId) return
+  selection.value = {
+    ...current,
+    secondaryStyleId: path.path.riotId,
+    secondaryRows: [
+      path.rows[0]?.[0]?.riotId ?? null,
+      path.rows[1]?.[0]?.riotId ?? null,
+      null,
+    ],
+    secondaryPickOrder: [0, 1],
+  }
+}
+
+function selectKeystone(perkId: number) {
+  selection.value = { ...selection.value, keystoneId: perkId }
+}
+
+function selectPrimaryRow(rowIndex: number, perkId: number) {
+  const current = selection.value
+  const next: [number, number, number] = [
+    current.primaryRows[0],
+    current.primaryRows[1],
+    current.primaryRows[2],
+  ]
+  if (rowIndex === 0) next[0] = perkId
+  else if (rowIndex === 1) next[1] = perkId
+  else if (rowIndex === 2) next[2] = perkId
+  selection.value = { ...current, primaryRows: next }
 }
 
 const secondaryPickedCount = computed(
-  () => selectedSecondaryRows.value.filter((optionId) => Boolean(optionId)).length,
+  () => selection.value.secondaryRows.filter((item) => item !== null).length,
 )
 
-function isSecondaryRowLocked(rowIndex: number): boolean {
-  return secondaryPickedCount.value >= 2 && !selectedSecondaryRows.value[rowIndex]
-}
+/** 副系 3 选 2：已满 2 排时再点第 3 排自动顶替更早选择的那一排；点已选项取消 */
+function selectSecondaryRow(rowIndex: number, perkId: number) {
+  const current = selection.value
+  const rows: [number | null, number | null, number | null] = [
+    current.secondaryRows[0],
+    current.secondaryRows[1],
+    current.secondaryRows[2],
+  ]
+  let order = [...current.secondaryPickOrder]
 
-function selectSecondaryRow(rowIndex: number, optionId: string) {
-  const next = [...selectedSecondaryRows.value]
-  if (next[rowIndex] === optionId) {
-    // 再次点击已选符文：取消该排，方便换成另外一排
-    next[rowIndex] = null
-  } else if (next[rowIndex]) {
-    next[rowIndex] = optionId
-  } else if (secondaryPickedCount.value < 2) {
-    next[rowIndex] = optionId
+  if (rows[rowIndex] === perkId) {
+    if (rowIndex === 0) rows[0] = null
+    else if (rowIndex === 1) rows[1] = null
+    else rows[2] = null
+    order = order.filter((item) => item !== rowIndex)
+  } else if (rows[rowIndex] != null) {
+    if (rowIndex === 0) rows[0] = perkId
+    else if (rowIndex === 1) rows[1] = perkId
+    else rows[2] = perkId
+    order = order.filter((item) => item !== rowIndex)
+    order.push(rowIndex)
   } else {
-    return
+    if (order.length >= 2) {
+      const oldest = order.shift()
+      if (oldest !== undefined && oldest !== rowIndex) {
+        if (oldest === 0) rows[0] = null
+        else if (oldest === 1) rows[1] = null
+        else rows[2] = null
+      }
+    }
+    if (rowIndex === 0) rows[0] = perkId
+    else if (rowIndex === 1) rows[1] = perkId
+    else rows[2] = perkId
+    order.push(rowIndex)
   }
-  selectedSecondaryRows.value = next
+
+  selection.value = {
+    ...current,
+    secondaryRows: rows,
+    secondaryPickOrder: order.slice(-2),
+  }
 }
 
 function selectShard(rowIndex: number, shardId: number) {
-  const next: [number, number, number] = [
-    selectedShards.value[0],
-    selectedShards.value[1],
-    selectedShards.value[2],
-  ]
-  next[rowIndex] = shardId
-  selectedShards.value = next
+  const current = selection.value
+  const next: [number, number, number] = [current.shardIds[0], current.shardIds[1], current.shardIds[2]]
+  if (rowIndex === 0) next[0] = shardId
+  else if (rowIndex === 1) next[1] = shardId
+  else if (rowIndex === 2) next[2] = shardId
+  selection.value = { ...current, shardIds: next }
 }
 
-function shardRowLabel(rowIndex: number): string {
-  return STAT_SHARD_ROW_LABELS[rowIndex] ?? ''
-}
+// —— 当前选择派生信息 ——
 
-function optionName(options: readonly RuneOption[], id: string | undefined): string {
-  return options.find((option) => option.id === id)?.name ?? '—'
-}
-
-const primaryPickedText = computed(() =>
-  [
-    optionName(build.value.primary.keystones, selectedKeystone.value),
-    ...build.value.primary.rows.map((row, index) =>
-      optionName(row, selectedPrimaryRows.value[index]),
-    ),
-  ].join(' · '),
-)
-
-const secondaryPickedText = computed(() => {
-  const picked = build.value.secondary.rows
-    .map((row, index) => {
-      const id = selectedSecondaryRows.value[index]
-      return id ? optionName(row, id) : null
-    })
-    .filter((name): name is string => name !== null)
-  return picked.length > 0 ? picked.join(' · ') : '尚未选择'
+const keystoneName = computed(() => runeDisplayNameOf(selection.value.keystoneId))
+const keystoneDescription = computed(() => {
+  const current = primaryPath.value.keystones.find(
+    (item) => item.riotId === selection.value.keystoneId,
+  )
+  return current?.description ?? ''
 })
 
-// —— 选人英雄自动联动 ——
+const primaryPerkIds = computed<number[]>(() => [
+  selection.value.keystoneId,
+  selection.value.primaryRows[0],
+  selection.value.primaryRows[1],
+  selection.value.primaryRows[2],
+])
+
+const secondaryPerkIds = computed<number[]>(() => {
+  const rows = selection.value.secondaryRows
+  const ids: number[] = []
+  for (const rowIndex of [0, 1, 2]) {
+    const perkId = rows[rowIndex]
+    if (perkId != null) ids.push(perkId)
+  }
+  return ids
+})
+
+const secondaryPickedText = computed(() => {
+  const names: string[] = []
+  for (const rowIndex of [0, 1, 2]) {
+    const perkId = selection.value.secondaryRows[rowIndex]
+    if (perkId != null) names.push(runeDisplayNameOf(perkId))
+  }
+  return names.length > 0 ? names.join(' · ') : '尚未选择'
+})
+
+// —— 选人英雄与分路自动联动 ——
 
 const localChampSelectChampion = computed<ChampionRecord | null>(() => {
   const championId = champSelect.value?.localChampionId ?? 0
@@ -248,6 +628,30 @@ watch(
   { immediate: true },
 )
 
+// 进入选人阶段时，若分路有效则自动切换到对应分路
+const autoPositionKey = ref<string | null>(null)
+
+watch(
+  () =>
+    [
+      champSelect.value?.localChampionId ?? 0,
+      champSelect.value?.assignedPosition ?? null,
+    ] as const,
+  ([championId, assignedPosition]) => {
+    if (!championId) {
+      autoPositionKey.value = null
+      return
+    }
+    const key = `${championId}:${assignedPosition ?? ''}`
+    if (autoPositionKey.value === key) return
+    const normalized = normalizeAssignedPosition(assignedPosition)
+    if (!normalized || normalized === 'ARAM') return
+    autoPositionKey.value = key
+    position.value = normalized
+  },
+  { immediate: true },
+)
+
 // —— 真实一键写入 LCU 符文页 ——
 
 type ApplyFeedback = { type: 'success' | 'error'; message: string }
@@ -269,6 +673,12 @@ function showFeedback(type: ApplyFeedback['type'], message: string) {
   }
 }
 
+function currentPageLabel(): string {
+  if (customized.value) return '自定义符文'
+  const subName = runeDisplayNameOf(selection.value.secondaryStyleId)
+  return `${keystoneName.value} · ${subName}`
+}
+
 async function applyRunes(targetChampion?: ChampionRecord) {
   if (applying.value) return
   if (targetChampion) championAlias.value = targetChampion.alias
@@ -281,19 +691,21 @@ async function applyRunes(targetChampion?: ChampionRecord) {
     )
     return
   }
-  if (selectedSecondaryRows.value.filter(Boolean).length !== 2) {
+  if (secondaryPerkIds.value.length !== 2) {
     showFeedback('error', '副系符文需要从 3 排中选择 2 排不同的符文后再应用。')
     return
   }
 
   let page: RunePageInput
   try {
-    page = buildRunePageInput(
+    page = buildCustomRunePageInput(
       champion.name,
-      build.value,
-      { keystone: selectedKeystone.value, rows: selectedPrimaryRows.value },
-      selectedSecondaryRows.value,
-      selectedShards.value,
+      currentPageLabel(),
+      selection.value.primaryStyleId,
+      selection.value.secondaryStyleId,
+      primaryPerkIds.value,
+      secondaryPerkIds.value,
+      selection.value.shardIds,
     )
   } catch (cause) {
     showFeedback(
@@ -336,10 +748,12 @@ onBeforeUnmount(() => {
   <section class="rune-config panel" aria-label="符文与装备一键配置">
     <header class="rune-config-head">
       <div>
-        <h2 class="rune-config-title">符文 / 装备一键配置</h2>
-        <p class="rune-config-sub">真实 Riot 符文与 3 排属性碎片，一键写入游戏客户端</p>
+        <h2 class="rune-config-title">符文配置</h2>
+        <p class="rune-config-sub">
+          官方符文图标 · 实时 OP.GG 推荐方案 · 自由切换主副系与属性碎片，一键写入游戏客户端
+        </p>
       </div>
-      <span v-if="usingFallback" class="rune-fallback">内置英雄兜底</span>
+      <span v-if="championsUsingFallback" class="rune-fallback">内置英雄兜底</span>
     </header>
 
     <!-- 选人阶段联动横幅 -->
@@ -361,10 +775,13 @@ onBeforeUnmount(() => {
             </span>
           </p>
           <p class="banner-sub">
-            {{ champSelectBanner.position ? `分路 ${champSelectBanner.position} · ` : ''
+            {{
+              champSelectBanner.position
+                ? `分路 ${positionLabel(champSelectBanner.position)} · `
+                : ''
             }}{{
               autoRunes
-                ? '已开启自动符文：将自动切换到本局英雄'
+                ? '已开启自动符文：将自动切换到本局英雄与分路'
                 : '点击右侧按钮切换英雄并立即写入符文'
             }}
           </p>
@@ -387,8 +804,8 @@ onBeforeUnmount(() => {
         class="champion-avatar"
         :src="championSquareUrl(selectedChampion.alias)"
         :alt="selectedChampion.name"
-        width="56"
-        height="56"
+        width="52"
+        height="52"
       />
       <div ref="dropdownRoot" class="champion-picker">
         <span class="champion-picker-label">{{ selectedChampion.name }}</span>
@@ -447,116 +864,278 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- 流派切换 -->
-    <div class="build-tabs" role="tablist" aria-label="符文流派">
-      <button
-        v-for="item in RUNE_BUILDS"
-        :key="item.id"
-        type="button"
-        role="tab"
-        class="build-tab"
-        :class="{ 'is-active': buildId === item.id }"
-        :aria-selected="buildId === item.id"
-        @click="buildId = item.id"
-      >
-        {{ item.label }}
-      </button>
-    </div>
-    <p class="build-desc">{{ build.description }}</p>
-
-    <!-- 符文树 -->
-    <div class="rune-branches">
-      <section class="rune-branch" :data-path="build.primary.path.id">
-        <header class="rune-branch-head">
-          <span class="rune-path-name">{{ build.primary.path.name }}</span>
-          <span class="rune-keystone-name">{{
-            optionName(build.primary.keystones, selectedKeystone)
-          }}</span>
-        </header>
-        <div class="rune-tree rune-tree-primary">
-          <div
-            class="rune-keystone-col"
-            role="group"
-            :aria-label="`${build.primary.path.name}基石符文`"
+    <!-- 顶部栏：模式切换 + 分路切换 + 数据源 / 刷新 -->
+    <div class="control-bar">
+      <div class="control-group">
+        <div class="mode-switch" role="group" aria-label="构筑模式">
+          <button
+            v-for="item in MODE_OPTIONS"
+            :key="item"
+            type="button"
+            class="mode-pill"
+            :class="{ 'is-active': mode === item }"
+            :aria-pressed="mode === item"
+            @click="setMode(item)"
           >
+            {{ BUILD_MODE_LABELS[item] }}
+          </button>
+        </div>
+        <div
+          v-if="mode === 'ranked'"
+          class="position-switch"
+          role="group"
+          aria-label="英雄分路"
+        >
+          <button
+            v-for="pos in positionChoices"
+            :key="pos"
+            type="button"
+            class="position-pill"
+            :class="{ 'is-active': activePosition === pos }"
+            :aria-pressed="activePosition === pos"
+            @click="selectPosition(pos)"
+          >
+            {{ positionLabel(pos) }}
+          </button>
+        </div>
+      </div>
+      <div class="source-tools">
+        <span class="source-badge" :class="{ 'is-preview': previewBuild }">
+          <AppIcon :name="previewBuild ? 'info' : 'pulse'" :size="12" />
+          <span>{{ previewBuild ? '预览示例' : 'OP.GG 实时方案' }}</span>
+        </span>
+        <button
+          type="button"
+          class="refresh-btn"
+          :disabled="buildLoading || refreshing"
+          aria-label="刷新英雄构筑"
+          title="刷新英雄实时构筑"
+          @click="refreshBuild"
+        >
+          <AppIcon
+            name="refresh"
+            :size="14"
+            :class="{ 'is-spinning': buildLoading || refreshing }"
+          />
+        </button>
+      </div>
+    </div>
+
+    <p v-if="buildError && !currentBuild" class="build-alert" role="alert">
+      <AppIcon name="alert" :size="14" />
+      <span>读取实时构筑失败：{{ buildError }}</span>
+      <button type="button" class="alert-retry" @click="refreshBuild">重试</button>
+    </p>
+    <p v-else-if="buildError && currentBuild" class="build-alert is-warn" role="status">
+      <AppIcon name="info" :size="14" />
+      <span>刷新失败，当前展示缓存数据：{{ buildError }}</span>
+    </p>
+
+    <div v-if="buildLoading && !currentBuild" class="build-loading" role="status">
+      <span class="loading-spinner" aria-hidden="true" />
+      <span>正在读取该英雄的 OP.GG 实时构筑…</span>
+    </div>
+
+    <!-- 真实 OP.GG 推荐符文方案 -->
+    <div v-if="runeOptions.length > 0" class="scheme-bar">
+      <div class="scheme-tabs" role="tablist" aria-label="推荐符文方案">
+        <button
+          v-for="(option, index) in runeOptions"
+          :key="`${option.primaryStyleId}-${option.subStyleId}-${index}`"
+          type="button"
+          role="tab"
+          class="scheme-tab"
+          :class="{ 'is-active': activeOptionIndex === index }"
+          :aria-selected="activeOptionIndex === index"
+          :aria-label="`推荐方案 ${index + 1}：${optionTitle(option)}`"
+          @click="pickOption(index)"
+        >
+          <span class="scheme-icons">
+            <RuneIcon
+              :id="option.selectedPerkIds[0] ?? 0"
+              variant="keystone"
+              :size="28"
+              :active="activeOptionIndex === index"
+            />
+            <RuneIcon
+              :id="option.subStyleId"
+              variant="path"
+              :size="20"
+              :active="activeOptionIndex === index"
+            />
+          </span>
+          <span class="scheme-text">
+            <span class="scheme-title">{{ optionTitle(option) }}</span>
+            <span class="scheme-meta">
+              胜率 {{ formatRate(option.winRate) }} · 选取 {{ formatRate(option.pickRate) }}
+            </span>
+          </span>
+        </button>
+      </div>
+      <div v-if="customized" class="custom-flag" role="status">
+        <span class="custom-label">
+          <AppIcon name="edit" :size="12" />
+          已自定义微调
+        </span>
+        <button type="button" class="custom-reset" @click="resetToActiveOption">
+          还原到推荐方案
+        </button>
+      </div>
+    </div>
+
+    <!-- 真图标可编辑符文树 -->
+    <div class="rune-branches">
+      <!-- 主系面板 -->
+      <section class="rune-branch is-primary" :data-path="primaryPathId">
+        <header class="branch-head">
+          <div class="branch-heading">
+            <span class="branch-role">主系</span>
+            <span class="branch-path-name">{{ runeDisplayNameOf(selection.primaryStyleId) }}</span>
+          </div>
+          <div class="path-switch" role="group" aria-label="选择主系符文系">
             <button
-              v-for="keystone in build.primary.keystones"
-              :key="keystone.id"
+              v-for="path in RUNE_PATH_LIST"
+              :key="path.path.id"
               type="button"
-              class="rune-node is-keystone"
-              :class="{ 'is-active': selectedKeystone === keystone.id }"
-              :aria-pressed="selectedKeystone === keystone.id"
-              :title="`${keystone.name} · Riot #${keystone.riotId}`"
-              :aria-label="keystone.name"
-              @click="selectedKeystone = keystone.id"
+              class="path-badge"
+              :class="{ 'is-active': selection.primaryStyleId === path.path.riotId }"
+              :aria-pressed="selection.primaryStyleId === path.path.riotId"
+              :aria-label="`主系 ${path.path.name}`"
+              @click="selectPrimaryPath(path.path.id)"
             >
-              <span class="rune-glyph">{{ keystone.glyph }}</span>
+              <RuneIcon
+                :id="path.path.riotId"
+                variant="path"
+                :size="30"
+                :active="selection.primaryStyleId === path.path.riotId"
+                :path-id="path.path.id"
+              />
             </button>
           </div>
-          <div class="rune-rows">
-            <div
-              v-for="(row, rowIndex) in build.primary.rows"
-              :key="rowIndex"
-              class="rune-row"
-              role="group"
-              :aria-label="`${build.primary.path.name}第 ${rowIndex + 1} 层`"
+        </header>
+
+        <div class="keystone-row" role="group" aria-label="主系基石符文">
+          <button
+            v-for="keystone in primaryPath.keystones"
+            :key="keystone.riotId"
+            type="button"
+            class="rune-node is-keystone"
+            :class="{ 'is-active': selection.keystoneId === keystone.riotId }"
+            :aria-pressed="selection.keystoneId === keystone.riotId"
+            :aria-label="`基石 ${keystone.name}`"
+            @click="selectKeystone(keystone.riotId)"
+          >
+            <RuneIcon
+              :id="keystone.riotId"
+              variant="keystone"
+              :size="44"
+              :active="selection.keystoneId === keystone.riotId"
+              :path-id="primaryPathId"
+            />
+            <span class="node-name">{{ keystone.name }}</span>
+          </button>
+        </div>
+
+        <div class="keystone-detail">
+          <strong class="keystone-detail-name">{{ keystoneName }}</strong>
+          <p class="keystone-detail-desc">{{ keystoneDescription }}</p>
+        </div>
+
+        <div class="rune-rows">
+          <div
+            v-for="(row, rowIndex) in primaryPath.rows"
+            :key="rowIndex"
+            class="rune-row"
+            role="group"
+            :aria-label="`${runeDisplayNameOf(selection.primaryStyleId)}第 ${rowIndex + 1} 排`"
+          >
+            <button
+              v-for="option in row"
+              :key="option.riotId"
+              type="button"
+              class="rune-node is-rune"
+              :class="{ 'is-active': selection.primaryRows[rowIndex] === option.riotId }"
+              :aria-pressed="selection.primaryRows[rowIndex] === option.riotId"
+              :aria-label="`主系 ${option.name}`"
+              @click="selectPrimaryRow(rowIndex, option.riotId)"
             >
-              <button
-                v-for="option in row"
-                :key="option.id"
-                type="button"
-                class="rune-node"
-                :class="{ 'is-active': selectedPrimaryRows[rowIndex] === option.id }"
-                :aria-pressed="selectedPrimaryRows[rowIndex] === option.id"
-                :title="`${option.name} · Riot #${option.riotId}`"
-                :aria-label="option.name"
-                @click="selectPrimaryRow(rowIndex, option.id)"
-              >
-                <span class="rune-glyph">{{ option.glyph }}</span>
-              </button>
-            </div>
+              <RuneIcon
+                :id="option.riotId"
+                variant="rune"
+                :size="34"
+                :active="selection.primaryRows[rowIndex] === option.riotId"
+                :path-id="primaryPathId"
+              />
+              <span class="node-name">{{ option.name }}</span>
+            </button>
           </div>
         </div>
-        <p class="rune-picked">已选：{{ primaryPickedText }}</p>
       </section>
 
-      <section class="rune-branch" :data-path="build.secondary.path.id">
-        <header class="rune-branch-head">
-          <span class="rune-path-name">{{ build.secondary.path.name }}</span>
-          <span class="rune-keystone-name">副系 · 3 选 2（{{ secondaryPickedCount }}/2）</span>
-        </header>
-        <div class="rune-tree rune-tree-secondary">
-          <div class="rune-rows">
-            <div
-              v-for="(row, rowIndex) in build.secondary.rows"
-              :key="rowIndex"
-              class="rune-row"
-              :class="{ 'is-locked': isSecondaryRowLocked(rowIndex) }"
-              role="group"
-              :aria-label="`${build.secondary.path.name}第 ${rowIndex + 1} 排`"
+      <!-- 副系面板 -->
+      <section class="rune-branch is-secondary" :data-path="secondaryPathId">
+        <header class="branch-head">
+          <div class="branch-heading">
+            <span class="branch-role">副系</span>
+            <span class="branch-path-name">{{ runeDisplayNameOf(selection.secondaryStyleId) }}</span>
+            <span class="branch-count">{{ secondaryPickedCount }}/2</span>
+          </div>
+          <div class="path-switch" role="group" aria-label="选择副系符文系">
+            <button
+              v-for="path in secondaryPathChoices"
+              :key="path.path.id"
+              type="button"
+              class="path-badge is-compact"
+              :class="{ 'is-active': selection.secondaryStyleId === path.path.riotId }"
+              :aria-pressed="selection.secondaryStyleId === path.path.riotId"
+              :aria-label="`副系 ${path.path.name}`"
+              @click="selectSecondaryPath(path.path.id)"
             >
-              <button
-                v-for="option in row"
-                :key="option.id"
-                type="button"
-                class="rune-node is-small"
-                :class="{ 'is-active': selectedSecondaryRows[rowIndex] === option.id }"
-                :aria-pressed="selectedSecondaryRows[rowIndex] === option.id"
-                :disabled="isSecondaryRowLocked(rowIndex)"
-                :title="`${option.name} · Riot #${option.riotId}${
-                  selectedSecondaryRows[rowIndex] === option.id ? '（点击取消该排）' : ''
-                }`"
-                :aria-label="option.name"
-                @click="selectSecondaryRow(rowIndex, option.id)"
-              >
-                <span class="rune-glyph">{{ option.glyph }}</span>
-              </button>
-            </div>
+              <RuneIcon
+                :id="path.path.riotId"
+                variant="path"
+                :size="28"
+                :active="selection.secondaryStyleId === path.path.riotId"
+                :path-id="path.path.id"
+              />
+            </button>
+          </div>
+        </header>
+
+        <div class="rune-rows">
+          <div
+            v-for="(row, rowIndex) in secondaryPath.rows"
+            :key="rowIndex"
+            class="rune-row is-secondary-row"
+            role="group"
+            :aria-label="`${runeDisplayNameOf(selection.secondaryStyleId)}第 ${rowIndex + 1} 排`"
+          >
+            <button
+              v-for="option in row"
+              :key="option.riotId"
+              type="button"
+              class="rune-node is-rune is-small"
+              :class="{ 'is-active': selection.secondaryRows[rowIndex] === option.riotId }"
+              :aria-pressed="selection.secondaryRows[rowIndex] === option.riotId"
+              :aria-label="`副系 ${option.name}`"
+              @click="selectSecondaryRow(rowIndex, option.riotId)"
+            >
+              <RuneIcon
+                :id="option.riotId"
+                variant="rune"
+                :size="32"
+                :active="selection.secondaryRows[rowIndex] === option.riotId"
+                :path-id="secondaryPathId"
+              />
+              <span class="node-name">{{ option.name }}</span>
+            </button>
           </div>
         </div>
-        <p class="rune-picked">
-          已选：{{ secondaryPickedText }}（从 3 排中任选 2 排，点击已选符文可取消该排）
+
+        <p class="branch-hint">
+          3 选 2：满 2 排后再点第 3 排会自动替换更早选择的一排；再次点击已选符文可取消。
         </p>
+        <p class="branch-picked">已选：{{ secondaryPickedText }}</p>
       </section>
     </div>
 
@@ -564,7 +1143,7 @@ onBeforeUnmount(() => {
     <div class="shard-panel" aria-label="属性碎片">
       <header class="shard-head">
         <span class="shard-title">属性碎片</span>
-        <span class="shard-sub">3 排各选 1 个 · 真实 Riot Stat Shard ID</span>
+        <span class="shard-sub">3 排各选 1 个 · 官方 Riot 属性碎片图标</span>
       </header>
       <div class="shard-rows">
         <div
@@ -572,91 +1151,38 @@ onBeforeUnmount(() => {
           :key="rowIndex"
           class="shard-row"
           role="group"
-          :aria-label="`${shardRowLabel(rowIndex)}属性碎片`"
+          :aria-label="`${STAT_SHARD_ROW_LABELS[rowIndex]}属性碎片`"
         >
-          <span class="shard-row-label">{{ shardRowLabel(rowIndex) }}</span>
+          <span class="shard-row-label">{{ STAT_SHARD_ROW_LABELS[rowIndex] }}</span>
           <div class="shard-options">
             <button
               v-for="shard in row"
               :key="`${rowIndex}-${shard.id}`"
               type="button"
               class="shard-option"
-              :class="{ 'is-active': selectedShards[rowIndex] === shard.id }"
-              :aria-pressed="selectedShards[rowIndex] === shard.id"
-              :aria-label="`${shardRowLabel(rowIndex)}：${shard.name}`"
-              :title="`${shard.name} · Riot #${shard.id}`"
+              :class="{ 'is-active': selection.shardIds[rowIndex] === shard.id }"
+              :aria-pressed="selection.shardIds[rowIndex] === shard.id"
+              :aria-label="`${STAT_SHARD_ROW_LABELS[rowIndex]}：${shard.name} ${shard.short}`"
+              :title="`${shard.name}：${shard.description}`"
               @click="selectShard(rowIndex, shard.id)"
             >
-              {{ shard.name }}
+              <RuneIcon
+                :id="shard.id"
+                variant="shard"
+                :size="24"
+                :active="selection.shardIds[rowIndex] === shard.id"
+              />
+              <span class="shard-short">{{ shard.short }}</span>
             </button>
           </div>
         </div>
       </div>
     </div>
 
-    <!-- 召唤师技能 + 技能加点 -->
-    <div class="loadout-grid">
-      <div class="loadout-block">
-        <h3 class="loadout-title">召唤师技能</h3>
-        <div class="spell-pair">
-          <span v-for="key in build.spells" :key="key" class="spell-chip" :title="spellName(key)">
-            <img
-              :src="spellIconUrl(key)"
-              :alt="spellName(key)"
-              width="34"
-              height="34"
-              loading="lazy"
-              @error="handleImageError($event)"
-            />
-          </span>
-        </div>
-      </div>
-
-      <div class="loadout-block">
-        <h3 class="loadout-title">技能加点顺序</h3>
-        <ol class="skill-order" aria-label="技能加点顺序">
-          <li
-            v-for="(skill, index) in build.skillOrder"
-            :key="`${skill}-${index}`"
-            class="skill-order-item"
-          >
-            <span class="skill-step" :title="`${index + 1} 级：${skill}`">
-              <span class="skill-key">{{ skill }}</span>
-              <span class="skill-level">{{ index + 1 }}</span>
-            </span>
-            <AppIcon
-              v-if="index < build.skillOrder.length - 1"
-              name="chevronRight"
-              :size="12"
-              class="skill-arrow"
-            />
-          </li>
-        </ol>
-      </div>
-    </div>
-
-    <div class="items-preview">
-      <h3 class="loadout-title">推荐出装</h3>
-      <ul class="items-row">
-        <li v-for="itemId in build.items" :key="itemId" class="item-slot" :title="itemName(itemId)">
-          <img
-            :src="itemIconUrl(itemId, championVersion)"
-            :data-fallback="itemIconFallbackUrl(itemId)"
-            :alt="itemName(itemId)"
-            width="32"
-            height="32"
-            loading="lazy"
-            @error="handleImageError($event)"
-          />
-        </li>
-      </ul>
-      <p class="items-note">{{ build.itemNote }}</p>
-    </div>
-
     <button
       type="button"
       class="apply-button"
-      :disabled="applying"
+      :disabled="applying || (buildLoading && !currentBuild)"
       :aria-busy="applying"
       @click="applyRunes()"
     >
@@ -688,7 +1214,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .rune-config {
-  padding: 18px 20px 20px;
+  padding: 16px 18px 18px;
   min-width: 0;
 }
 
@@ -697,7 +1223,7 @@ onBeforeUnmount(() => {
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 
 .rune-config-title {
@@ -710,6 +1236,7 @@ onBeforeUnmount(() => {
 .rune-config-sub {
   margin: 2px 0 0;
   font-size: 12px;
+  line-height: 1.5;
   color: var(--muted);
 }
 
@@ -827,106 +1354,19 @@ onBeforeUnmount(() => {
   cursor: not-allowed;
 }
 
-/* —— 属性碎片 —— */
-
-.shard-panel {
-  margin-top: 12px;
-  padding: 11px 12px 12px;
-  border-radius: 12px;
-  border: 1px solid var(--line);
-  background-color: color-mix(in srgb, var(--bg) 55%, transparent);
-}
-
-.shard-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 2px 8px;
-  margin-bottom: 8px;
-}
-
-.shard-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ink);
-}
-
-.shard-sub {
-  font-size: 10px;
-  color: var(--muted);
-}
-
-.shard-rows {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.shard-row {
-  display: grid;
-  grid-template-columns: 34px minmax(0, 1fr);
-  align-items: center;
-  gap: 8px;
-}
-
-.shard-row-label {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.shard-options {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 5px;
-}
-
-.shard-option {
-  padding: 5px 4px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-  background-color: var(--surface-strong);
-  font: inherit;
-  font-size: 11px;
-  line-height: 1.35;
-  color: var(--muted);
-  cursor: pointer;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  transition:
-    border-color 150ms ease,
-    background-color 150ms ease,
-    color 150ms ease;
-}
-
-.shard-option:hover {
-  border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
-  color: var(--ink);
-}
-
-.shard-option.is-active {
-  border-color: var(--accent);
-  background-color: color-mix(in srgb, var(--accent) 14%, var(--surface-strong));
-  color: var(--accent-ink);
-  font-weight: 600;
-}
-
 /* —— 英雄选择 —— */
 
 .champion-field {
   display: flex;
   align-items: center;
-  gap: 12px;
-  margin-bottom: 14px;
+  gap: 10px;
+  margin-bottom: 12px;
 }
 
 .champion-avatar {
   flex: none;
-  width: 56px;
-  height: 56px;
+  width: 52px;
+  height: 52px;
   border-radius: 50%;
   border: 2px solid var(--accent);
   background-color: var(--surface-strong);
@@ -942,10 +1382,10 @@ onBeforeUnmount(() => {
 
 .champion-picker-label {
   display: block;
-  margin-bottom: 3px;
-  font-size: 12px;
+  margin-bottom: 2px;
+  font-size: 11px;
   font-weight: 500;
-  color: var(--ink);
+  color: var(--muted);
 }
 
 .champion-select {
@@ -954,7 +1394,7 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 8px;
   width: 100%;
-  padding: 8px 12px;
+  padding: 7px 12px;
   border-radius: 10px;
   border: 1px solid var(--line);
   background-color: var(--surface-strong);
@@ -1070,57 +1510,341 @@ onBeforeUnmount(() => {
   color: var(--muted);
 }
 
-/* —— 流派切换 —— */
+/* —— 顶部栏：模式 / 分路 / 数据源 —— */
 
-.build-tabs {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 4px;
-  padding: 4px;
-  border-radius: 12px;
-  background-color: color-mix(in srgb, var(--muted) 10%, transparent);
+.control-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin-bottom: 10px;
 }
 
-.build-tab {
-  padding: 8px 6px;
+.control-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mode-switch,
+.position-switch {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background-color: color-mix(in srgb, var(--muted) 8%, transparent);
+}
+
+.mode-pill,
+.position-pill {
+  padding: 4px 9px;
   border: 0;
-  border-radius: 9px;
+  border-radius: 7px;
   background: transparent;
-  font-size: 13px;
+  font: inherit;
+  font-size: 11.5px;
   font-weight: 500;
+  line-height: 1.45;
   color: var(--muted);
   cursor: pointer;
+  white-space: nowrap;
   transition:
     background-color 150ms ease,
     color 150ms ease;
 }
 
-.build-tab:hover {
+.mode-pill:hover,
+.position-pill:hover {
   color: var(--ink);
 }
 
-.build-tab.is-active {
+.mode-pill.is-active,
+.position-pill.is-active {
   background-color: var(--surface-strong);
   color: var(--accent-ink);
+  font-weight: 600;
   box-shadow: 0 2px 8px -4px rgb(var(--shadow-rgb) / 0.3);
 }
 
-.build-desc {
-  margin: 8px 2px 12px;
+.position-switch {
+  border-color: transparent;
+  background-color: transparent;
+  padding: 0;
+  gap: 4px;
+}
+
+.position-pill {
+  border: 1px solid var(--line);
+  background-color: color-mix(in srgb, var(--surface-strong) 72%, transparent);
+  padding: 3px 8px;
+}
+
+.position-pill.is-active {
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
+  background-color: color-mix(in srgb, var(--accent) 14%, var(--surface-strong));
+  box-shadow: none;
+}
+
+.source-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.source-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--success) 38%, transparent);
+  background-color: color-mix(in srgb, var(--success) 10%, transparent);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--success);
+  white-space: nowrap;
+}
+
+.source-badge.is-preview {
+  border-color: color-mix(in srgb, var(--info) 36%, transparent);
+  background-color: color-mix(in srgb, var(--info) 10%, transparent);
+  color: var(--info);
+}
+
+.refresh-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background-color: color-mix(in srgb, var(--surface-strong) 72%, transparent);
+  color: var(--muted);
+  cursor: pointer;
+  transition:
+    border-color 150ms ease,
+    color 150ms ease;
+}
+
+.refresh-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.refresh-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.is-spinning {
+  animation: rune-spin 900ms linear infinite;
+}
+
+@keyframes rune-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.build-alert {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--danger) 36%, transparent);
+  background-color: color-mix(in srgb, var(--danger) 8%, transparent);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--danger);
+}
+
+.build-alert.is-warn {
+  border-color: color-mix(in srgb, var(--warn) 36%, transparent);
+  background-color: color-mix(in srgb, var(--warn) 8%, transparent);
+  color: var(--warn);
+}
+
+.build-alert > svg {
+  flex: none;
+}
+
+.alert-retry {
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
+  background-color: transparent;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--danger);
+  cursor: pointer;
+}
+
+.build-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 18px 12px;
+  border-radius: 12px;
+  border: 1px dashed var(--line);
   font-size: 12px;
   color: var(--muted);
+}
+
+.loading-spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--muted) 28%, transparent);
+  border-top-color: var(--accent);
+  animation: rune-spin 800ms linear infinite;
+}
+
+/* —— 推荐符文方案标签栏 —— */
+
+.scheme-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.scheme-tabs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 6px;
+}
+
+.scheme-tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 7px 8px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background-color: color-mix(in srgb, var(--surface-strong) 68%, transparent);
+  text-align: left;
+  font: inherit;
+  color: var(--muted);
+  cursor: pointer;
+  transition:
+    border-color 160ms ease,
+    background-color 160ms ease,
+    box-shadow 160ms ease,
+    transform 160ms ease;
+}
+
+.scheme-tab:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background-color: color-mix(in srgb, var(--surface-strong) 88%, transparent);
+}
+
+.scheme-tab.is-active {
+  border-color: color-mix(in srgb, var(--accent) 62%, var(--line));
+  background-color: color-mix(in srgb, var(--accent) 10%, var(--surface-strong));
+  box-shadow: 0 6px 16px -12px var(--accent-strong);
+  transform: translateY(-1px);
+}
+
+.scheme-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.scheme-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.scheme-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.scheme-meta {
+  font-family: var(--font-num);
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.scheme-tab.is-active .scheme-meta {
+  color: var(--accent-ink);
+}
+
+.custom-flag {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--warn) 36%, transparent);
+  background-color: color-mix(in srgb, var(--warn) 8%, transparent);
+}
+
+.custom-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--warn);
+}
+
+.custom-reset {
+  padding: 2px 9px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--warn) 44%, transparent);
+  background-color: color-mix(in srgb, var(--warn) 8%, transparent);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--warn);
+  cursor: pointer;
+  transition: background-color 150ms ease;
+}
+
+.custom-reset:hover {
+  background-color: color-mix(in srgb, var(--warn) 16%, transparent);
 }
 
 /* —— 符文树 —— */
 
 .rune-branches {
   display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
-  gap: 16px;
-  padding: 14px 12px 12px;
-  border-radius: 12px;
+  grid-template-columns: minmax(0, 1.14fr) minmax(0, 0.86fr);
+  gap: 14px;
+  padding: 12px 12px 12px;
+  border-radius: 14px;
   border: 1px solid var(--line);
-  background-color: color-mix(in srgb, var(--bg) 55%, transparent);
+  background-color: color-mix(in srgb, var(--bg) 58%, transparent);
 }
 
 .rune-branch {
@@ -1128,294 +1852,337 @@ onBeforeUnmount(() => {
   --rune-color: var(--accent);
 }
 
-.rune-branch[data-path='inspiration'] {
-  --rune-color: var(--info);
+.rune-branch[data-path='precision'] {
+  --rune-color: #c8aa6e;
+}
+
+.rune-branch[data-path='domination'] {
+  --rune-color: #e05263;
 }
 
 .rune-branch[data-path='sorcery'] {
-  --rune-color: var(--chart-2);
+  --rune-color: #7c8cf8;
 }
 
 .rune-branch[data-path='resolve'] {
-  --rune-color: var(--success);
+  --rune-color: #4ec97b;
 }
 
-.rune-branch[data-path='precision'] {
-  --rune-color: var(--warn);
+.rune-branch[data-path='inspiration'] {
+  --rune-color: #49c4d6;
 }
 
-.rune-branch + .rune-branch {
-  padding-left: 16px;
+.rune-branch.is-secondary {
+  display: flex;
+  flex-direction: column;
+  padding-left: 14px;
   border-left: 1px solid var(--line);
 }
 
-.rune-branch-head {
+.branch-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 10px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  margin-bottom: 9px;
 }
 
-.rune-path-name {
+.branch-heading {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.branch-role {
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--rune-color) 48%, transparent);
+  background-color: color-mix(in srgb, var(--rune-color) 12%, transparent);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.6;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.branch-path-name {
   font-size: 13px;
   font-weight: 600;
   color: var(--ink);
+  white-space: nowrap;
 }
 
-.rune-keystone-name {
-  font-size: 11px;
+.branch-count {
+  font-family: var(--font-num);
+  font-size: 10.5px;
   color: var(--muted);
 }
 
-.rune-tree {
-  display: flex;
+.path-switch {
+  display: inline-flex;
   align-items: center;
-  gap: 14px;
+  gap: 3px;
+  flex-wrap: wrap;
 }
 
-.rune-keystone-col {
-  position: relative;
+.path-badge {
+  display: inline-grid;
+  place-items: center;
+  padding: 2px;
+  border-radius: 50%;
+  border: 1px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  transition:
+    border-color 160ms ease,
+    background-color 160ms ease,
+    transform 160ms ease;
+}
+
+.path-badge:hover {
+  background-color: color-mix(in srgb, var(--surface-strong) 70%, transparent);
+  transform: translateY(-1px);
+}
+
+.path-badge.is-active {
+  border-color: color-mix(in srgb, var(--rune-color) 60%, transparent);
+  background-color: color-mix(in srgb, var(--rune-color) 12%, var(--surface-strong));
+}
+
+.path-badge.is-compact {
+  padding: 1px;
+}
+
+/* 基石排 */
+
+.keystone-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
+  gap: 6px;
+  padding: 9px 8px 8px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--rune-color) 22%, var(--line));
+  background:
+    radial-gradient(circle at 50% 0%, color-mix(in srgb, var(--rune-color) 14%, transparent), transparent 70%),
+    color-mix(in srgb, var(--surface-strong) 46%, transparent);
+}
+
+.rune-node {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  flex: none;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 3px 2px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  font: inherit;
+  color: var(--muted);
+  cursor: pointer;
+  transition: transform 150ms ease;
 }
 
-.rune-keystone-col::before {
-  content: '';
-  position: absolute;
-  top: 18px;
-  bottom: 18px;
-  left: 50%;
-  width: 2px;
-  background-color: var(--line);
-  transform: translateX(-50%);
+.rune-node:hover {
+  transform: translateY(-1px);
 }
+
+.rune-node.is-active .node-name {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.node-name {
+  max-width: 100%;
+  font-size: 10px;
+  line-height: 1.25;
+  text-align: center;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.keystone-detail {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  margin: 8px 2px 9px;
+  min-height: 32px;
+}
+
+.keystone-detail-name {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--rune-color) 46%, transparent);
+  background-color: color-mix(in srgb, var(--rune-color) 12%, transparent);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.6;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.keystone-detail-desc {
+  flex: 1;
+  min-width: 120px;
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+/* 普通符文 3 排 */
 
 .rune-rows {
-  flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  min-width: 0;
+  gap: 6px;
 }
 
 .rune-row {
   position: relative;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  justify-items: center;
-  gap: 6px;
+  gap: 4px;
+  padding: 5px 4px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease;
 }
 
-.rune-row::before {
-  content: '';
-  position: absolute;
-  top: 50%;
-  left: 12%;
-  right: 12%;
-  height: 2px;
-  background-color: var(--line);
-  transform: translateY(-50%);
+.rune-row + .rune-row {
+  border-top-color: color-mix(in srgb, var(--line) 75%, transparent);
 }
 
-.rune-row.is-locked .rune-node {
-  opacity: 0.42;
-  cursor: not-allowed;
+.rune-row.is-secondary-row .rune-node {
+  padding: 2px 1px;
 }
 
-.rune-row.is-locked .rune-node:hover {
-  border-color: var(--line);
+.rune-branch.is-secondary .rune-rows {
+  gap: 4px;
+}
+
+.branch-hint {
+  margin: 8px 2px 0;
+  font-size: 10px;
+  line-height: 1.5;
   color: var(--muted);
 }
 
-.rune-node {
-  position: relative;
-  z-index: 1;
+.branch-picked {
+  margin: 3px 2px 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+/* —— 属性碎片 —— */
+
+.shard-panel {
+  margin-top: 12px;
+  padding: 10px 12px 11px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background-color: color-mix(in srgb, var(--bg) 55%, transparent);
+}
+
+.shard-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 8px;
+  margin-bottom: 8px;
+}
+
+.shard-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.shard-sub {
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.shard-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.shard-row {
   display: grid;
-  place-items: center;
-  width: 38px;
-  height: 38px;
-  padding: 0;
-  border-radius: 50%;
-  border: 1.5px solid var(--line);
+  grid-template-columns: 34px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.shard-row-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.shard-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.shard-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 6px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
   background-color: var(--surface-strong);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.35;
   color: var(--muted);
   cursor: pointer;
   transition:
     border-color 150ms ease,
     background-color 150ms ease,
-    box-shadow 150ms ease,
-    transform 150ms ease;
+    color 150ms ease;
 }
 
-.rune-node.is-keystone {
-  width: 42px;
-  height: 42px;
-}
-
-.rune-node.is-small {
-  width: 34px;
-  height: 34px;
-}
-
-.rune-node:hover {
-  border-color: color-mix(in srgb, var(--rune-color) 60%, var(--line));
+.shard-option:hover {
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
   color: var(--ink);
 }
 
-.rune-node.is-active {
-  border-color: var(--rune-color);
-  background-color: color-mix(in srgb, var(--rune-color) 18%, var(--surface-strong));
-  color: var(--ink);
-  box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--rune-color) 18%, transparent),
-    0 6px 14px -8px var(--rune-color);
-  transform: translateY(-1px);
-}
-
-.rune-glyph {
-  font-size: 13px;
+.shard-option.is-active {
+  border-color: color-mix(in srgb, var(--accent) 62%, var(--line));
+  background-color: color-mix(in srgb, var(--accent) 12%, var(--surface-strong));
+  color: var(--accent-ink);
   font-weight: 600;
-  line-height: 1;
+  box-shadow: 0 4px 12px -10px var(--accent-strong);
 }
 
-.rune-node.is-keystone .rune-glyph {
-  font-size: 15px;
-}
-
-.rune-picked {
-  margin: 10px 0 0;
-  font-size: 11px;
-  line-height: 1.5;
-  color: var(--muted);
-}
-
-/* —— 底部：技能 / 加点 / 出装 —— */
-
-.loadout-grid {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 18px;
-  margin-top: 14px;
-}
-
-.loadout-title {
-  margin: 0 0 8px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--muted);
-}
-
-.spell-pair {
-  display: flex;
-  gap: 6px;
-}
-
-.spell-chip {
-  display: block;
-  width: 36px;
-  height: 36px;
-  border-radius: 9px;
+.shard-short {
+  min-width: 0;
   overflow: hidden;
-  border: 1px solid var(--line);
-  background-color: var(--surface-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.spell-chip img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.skill-order {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.skill-order-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.skill-step {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
-  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
-  background-color: color-mix(in srgb, var(--accent) 10%, var(--surface-strong));
-  color: var(--ink);
-}
-
-.skill-key {
-  font-family: var(--font-num);
-  font-size: 14px;
-  font-weight: 700;
-  line-height: 1;
-}
-
-.skill-level {
-  position: absolute;
-  right: 3px;
-  bottom: 2px;
-  font-family: var(--font-num);
-  font-size: 9px;
-  line-height: 1;
-  color: var(--muted);
-}
-
-.skill-arrow {
-  flex: none;
-  color: var(--muted);
-}
-
-.items-preview {
-  margin-top: 14px;
-}
-
-.items-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.item-slot {
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 9px;
-  border: 1px solid var(--line);
-  background-color: var(--surface-strong);
-  overflow: hidden;
-}
-
-.item-slot img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.items-note {
-  margin: 8px 0 0;
-  font-size: 12px;
-  color: var(--muted);
-}
+/* —— 应用按钮与提示 —— */
 
 .apply-button {
   display: flex;
@@ -1423,7 +2190,7 @@ onBeforeUnmount(() => {
   justify-content: center;
   gap: 8px;
   width: 100%;
-  margin-top: 16px;
+  margin-top: 14px;
   padding: 11px 16px;
   border: 0;
   border-radius: 12px;
@@ -1439,11 +2206,11 @@ onBeforeUnmount(() => {
     filter 120ms ease;
 }
 
-.apply-button:hover {
+.apply-button:hover:not(:disabled) {
   filter: brightness(1.05);
 }
 
-.apply-button:active {
+.apply-button:active:not(:disabled) {
   transform: translateY(1px);
 }
 
@@ -1453,13 +2220,7 @@ onBeforeUnmount(() => {
 }
 
 .apply-button .is-spinning {
-  animation: apply-spin 900ms linear infinite;
-}
-
-@keyframes apply-spin {
-  to {
-    transform: rotate(360deg);
-  }
+  animation: rune-spin 900ms linear infinite;
 }
 
 .apply-conn-hint {
@@ -1524,15 +2285,11 @@ onBeforeUnmount(() => {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .rune-branch + .rune-branch {
+  .rune-branch.is-secondary {
     padding-left: 0;
-    padding-top: 14px;
+    padding-top: 12px;
     border-left: 0;
     border-top: 1px solid var(--line);
-  }
-
-  .loadout-grid {
-    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>

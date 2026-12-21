@@ -54,6 +54,7 @@ pub fn run() {
             commands::aram_get_balance_map,
             commands::aram_get_tier_list,
             commands::aram_get_champion_build,
+            commands::champion_get_build,
             commands::aram_list_augments,
             commands::aram_sync_augments,
         ])

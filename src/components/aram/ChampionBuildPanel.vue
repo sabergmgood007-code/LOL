@@ -7,6 +7,7 @@ import AugmentCard from '@/components/aram/AugmentCard.vue'
 import AugmentComparator from '@/components/aram/AugmentComparator.vue'
 import AugmentIcon from '@/components/aram/AugmentIcon.vue'
 import TierBadge from '@/components/aram/TierBadge.vue'
+import RuneIcon from '@/components/runes/RuneIcon.vue'
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
 import {
   aramItemName,
@@ -22,6 +23,7 @@ import {
   searchAugments,
   type RarityKey,
 } from '@/lib/aram'
+import { runeDescriptionOf } from '@/lib/runes'
 import {
   championSquareUrl,
   handleImageError,
@@ -172,11 +174,24 @@ const bestRune = computed<AramRuneOption | null>(() => {
   return [...options].sort((a, b) => b.winRate - a.winRate)[0] ?? null
 })
 
-const runePerks = computed(() => {
+type RunePerkVariant = 'path' | 'keystone' | 'rune' | 'shard'
+
+interface RunePerkDisplay {
+  id: number
+  name: string
+  description: string
+  variant: RunePerkVariant
+  index: number
+}
+
+const runePerks = computed<RunePerkDisplay[]>(() => {
   const ids = bestRune.value?.selectedPerkIds ?? []
   return ids.map((id, index) => {
     const name = runeNameOf(id)
-    return { id, name, glyph: name.slice(0, 1), index }
+    const description = runeDescriptionOf(id)
+    const variant: RunePerkVariant =
+      index === 0 ? 'keystone' : index >= 6 ? 'shard' : 'rune'
+    return { id, name, description, variant, index }
   })
 })
 
@@ -481,9 +496,23 @@ onMounted(() => {
         <template v-if="bestRune">
           <div class="rune-summary">
             <span class="rune-style-pill is-primary">
-              主系 {{ runeStyleNameOf(bestRune.primaryStyleId) }}
+              <RuneIcon
+                :id="bestRune.primaryStyleId"
+                variant="path"
+                :size="18"
+                :title="`主系 ${runeStyleNameOf(bestRune.primaryStyleId)}符文系`"
+              />
+              <span>主系 {{ runeStyleNameOf(bestRune.primaryStyleId) }}</span>
             </span>
-            <span class="rune-style-pill"> 副系 {{ runeStyleNameOf(bestRune.subStyleId) }} </span>
+            <span class="rune-style-pill">
+              <RuneIcon
+                :id="bestRune.subStyleId"
+                variant="path"
+                :size="18"
+                :title="`副系 ${runeStyleNameOf(bestRune.subStyleId)}符文系`"
+              />
+              <span>副系 {{ runeStyleNameOf(bestRune.subStyleId) }}</span>
+            </span>
             <span class="rune-rate">
               胜率 <strong>{{ formatRate(bestRune.winRate) }}</strong>
               <small>选取率 {{ formatRate(bestRune.pickRate) }}</small>
@@ -495,9 +524,13 @@ onMounted(() => {
               v-for="perk in runePerks"
               :key="`${perk.id}-${perk.index}`"
               class="rune-perk"
-              :title="`${perk.name}（${perk.id}）`"
+              :title="perk.description ? `${perk.name}：${perk.description}` : perk.name"
             >
-              <span class="rune-glyph" aria-hidden="true">{{ perk.glyph }}</span>
+              <RuneIcon
+                :id="perk.id"
+                :variant="perk.variant"
+                :size="perk.variant === 'keystone' ? 22 : 18"
+              />
               <span class="rune-name">{{ perk.name }}</span>
             </li>
           </ul>
@@ -1156,7 +1189,10 @@ onMounted(() => {
 }
 
 .rune-style-pill {
-  padding: 2px 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px 2px 3px;
   border-radius: 999px;
   border: 1px solid var(--line);
   background-color: color-mix(in srgb, var(--surface-strong) 70%, transparent);
@@ -1205,24 +1241,15 @@ onMounted(() => {
 .rune-perk {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 7px 2px 3px;
+  gap: 5px;
+  padding: 2px 8px 2px 3px;
   border-radius: 999px;
-  border: 1px solid var(--line);
+  border: 1px solid color-mix(in srgb, var(--line) 82%, transparent);
   background-color: color-mix(in srgb, var(--surface-strong) 68%, transparent);
 }
 
-.rune-glyph {
-  display: inline-grid;
-  place-items: center;
-  width: 17px;
-  height: 17px;
-  border-radius: 50%;
-  background-color: color-mix(in srgb, var(--accent) 15%, var(--surface-strong));
-  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
-  font-size: 9px;
-  font-weight: 600;
-  color: var(--accent-ink);
+.rune-perk:hover {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
 }
 
 .rune-name {

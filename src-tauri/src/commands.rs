@@ -12,7 +12,9 @@ use companion_model::{
     AppEvent, AppSettings, AssetVersion, ChampionRecord, ClientSnapshot, Error, MatchDetail,
     MatchSummary, PlayerNote, Result, ScoutingSnapshot, SummonerProfile,
 };
-use companion_model::{AramBalanceMap, AramChampionBuild, AramTierList, AugmentRecord};
+use companion_model::{
+    AramBalanceMap, AramChampionBuild, AramTierList, AugmentRecord, ChampionBuild,
+};
 use tauri::State;
 
 use crate::state::AppState;
@@ -232,6 +234,25 @@ pub async fn aram_get_tier_list(
     state
         .assets
         .aram_tier_list(force_refresh.unwrap_or_default())
+        .await
+}
+
+#[tauri::command]
+pub async fn champion_get_build(
+    state: State<'_, Arc<AppState>>,
+    champion_id: i64,
+    mode: Option<String>,
+    position: Option<String>,
+    force_refresh: Option<bool>,
+) -> Result<ChampionBuild> {
+    state
+        .assets
+        .champion_build(
+            champion_id,
+            mode.as_deref().unwrap_or_default(),
+            position.as_deref(),
+            force_refresh.unwrap_or_default(),
+        )
         .await
 }
 

@@ -444,6 +444,35 @@ export interface AramRuneOption {
   playCount: number
 }
 
+// —— 英雄实时构筑（召唤师峡谷 / 大乱斗通用，与 Rust `champion_get_build` 一致） ——
+
+export type BuildMode = 'ranked' | 'aram'
+
+export interface ChampionBuild {
+  championId: number
+  mode: BuildMode | (string & {})
+  position: string
+  availablePositions: string[]
+  updatedAt: number
+  source: string
+  /** 0..1 */
+  winRate: number
+  /** 0..1 */
+  pickRate: number
+  kda: number
+  tier: number
+  rank: number
+  summonerSpells: AramItemOption[]
+  starterItems: AramItemOption[]
+  boots: AramItemOption[]
+  coreItems: AramItemOption[]
+  /** 主副加点顺序，如 ["Q", "W", "E"] */
+  skillOrder: string[]
+  /** 1..15 级逐级加点顺序 */
+  skillLevelOrder: string[]
+  runeOptions: AramRuneOption[]
+}
+
 export interface ChampionAugmentStat {
   augment: AugmentRecord
   /** 0..1 */
