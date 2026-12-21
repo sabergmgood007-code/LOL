@@ -4,6 +4,7 @@ import { storeToRefs } from 'pinia'
 
 import AppIcon from '@/components/icons/AppIcon.vue'
 import AugmentCard from '@/components/aram/AugmentCard.vue'
+import AugmentComparator from '@/components/aram/AugmentComparator.vue'
 import AugmentIcon from '@/components/aram/AugmentIcon.vue'
 import TierBadge from '@/components/aram/TierBadge.vue'
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
@@ -11,7 +12,11 @@ import {
   aramItemName,
   aramSpellName,
   aggregatePersonalAugmentStats,
+  balanceToneSummary,
+  formatBalanceBadges,
+  formatBalancePatch,
   formatRate,
+  resolveChampionBalance,
   runeNameOf,
   runeStyleNameOf,
   searchAugments,
@@ -32,7 +37,7 @@ import { useAramStore } from '@/stores/aram'
 import { useAssetsStore } from '@/stores/assets'
 import { useAutomationStore } from '@/stores/automation'
 import { useMatchesStore } from '@/stores/matches'
-import type { AramChampionRank, AramItemOption, AramRuneOption } from '@/types/ipc'
+import type { AramChampionRank, AramItemOption, AramRuneOption, AugmentRecord } from '@/types/ipc'
 
 const props = defineProps<{
   championId: number
@@ -44,13 +49,22 @@ const assetsStore = useAssetsStore()
 const automationStore = useAutomationStore()
 const matchesStore = useMatchesStore()
 
-const { usingFallback } = storeToRefs(aramStore)
+const {
+  usingFallback,
+  augments,
+  augmentById,
+  balanceMap,
+  tierList,
+  buildsByChampionId,
+  loadingBuildIds,
+  compareSlots,
+} = storeToRefs(aramStore)
 const { championVersion } = storeToRefs(assetsStore)
 const { aramBench, loaded: automationLoaded } = storeToRefs(automationStore)
 const { selfMatches, selfSource } = storeToRefs(matchesStore)
 
-const build = computed(() => aramStore.buildsByChampionId[props.championId] ?? null)
-const loading = computed(() => !!aramStore.loadingBuildIds[props.championId])
+const build = computed(() => buildsByChampionId.value[props.championId] ?? null)
+const loading = computed(() => !!loadingBuildIds.value[props.championId])
 const refreshing = ref(false)
 const ddragonVersion = computed(() => championVersion.value ?? undefined)
 
@@ -64,9 +78,25 @@ const displayWinRate = computed(() => build.value?.winRate ?? props.rank?.winRat
 const displayPickRate = computed(() => build.value?.pickRate ?? props.rank?.pickRate ?? null)
 const displayKda = computed(() => build.value?.kda ?? props.rank?.kda ?? null)
 
-const isWishlisted = computed(() =>
-  aramBench.value.wishlistChampionIds.includes(props.championId),
+// —— 大乱斗平衡修正 ——
+
+const displayBalance = computed(() =>
+  resolveChampionBalance(
+    props.championId,
+    build.value?.balance ?? props.rank?.balance ?? null,
+    balanceMap.value,
+    championAlias.value || null,
+  ),
 )
+const balanceBadges = computed(() => formatBalanceBadges(displayBalance.value))
+const balancePatch = computed(() =>
+  formatBalancePatch(
+    build.value?.balancePatch ?? balanceMap.value?.patch ?? tierList.value?.balancePatch,
+  ),
+)
+const balanceSummary = computed(() => balanceToneSummary(displayBalance.value))
+
+const isWishlisted = computed(() => aramBench.value.wishlistChampionIds.includes(props.championId))
 
 async function toggleWishlist() {
   if (!automationLoaded.value) await automationStore.ensureLoaded()
@@ -103,12 +133,36 @@ const aramOnly = ref(true)
 const augmentResults = computed(() =>
   searchAugments(
     build.value?.augments ?? null,
-    aramStore.augments,
+    augments.value,
     keyword.value,
     rarityFilter.value,
     aramOnly.value,
   ),
 )
+
+const compareIdSet = computed(() => {
+  const ids = new Set<number>()
+  for (const slot of compareSlots.value) {
+    if (slot) ids.add(slot.id)
+  }
+  return ids
+})
+
+function handleCompareSelect(index: number, augment: AugmentRecord | null) {
+  aramStore.setCompareSlot(index, augment)
+}
+
+function handleCompareClear() {
+  aramStore.clearCompareSlots()
+}
+
+function handleCompareFillTop(list: AugmentRecord[]) {
+  aramStore.setCompareSlots(list)
+}
+
+function handleToggleCompare(augment: AugmentRecord) {
+  aramStore.toggleCompare(augment)
+}
 
 // —— 大乱斗符文与一键写入 ——
 
@@ -199,18 +253,16 @@ function optionIconTitle(id: number, kind: 'spell' | 'item'): string {
 // —— 我的个人海克斯实绩 ——
 
 const personalScope = ref<'all' | 'champion'>('all')
-const liveSelfMatches = computed(() =>
-  selfSource.value === 'live' ? selfMatches.value : [],
-)
+const liveSelfMatches = computed(() => (selfSource.value === 'live' ? selfMatches.value : []))
 const personalStats = computed(() =>
   aggregatePersonalAugmentStats(
     liveSelfMatches.value,
-    aramStore.augmentById,
+    augmentById.value,
     personalScope.value === 'champion' ? props.championId : null,
   ),
 )
 const allPersonalStats = computed(() =>
-  aggregatePersonalAugmentStats(liveSelfMatches.value, aramStore.augmentById),
+  aggregatePersonalAugmentStats(liveSelfMatches.value, augmentById.value),
 )
 
 watch(
@@ -219,6 +271,7 @@ watch(
     keyword.value = ''
     rarityFilter.value = 'all'
     runeFeedback.value = null
+    aramStore.clearCompareSlots()
     void aramStore.ensureAugmentsLoaded()
   },
 )
@@ -274,6 +327,22 @@ onMounted(() => {
               <small>KDA</small>
             </span>
           </div>
+          <div class="build-balance" :title="balanceSummary.tooltip" aria-label="大乱斗平衡修正">
+            <span class="build-balance-label">大乱斗平衡修正</span>
+            <span v-if="balancePatch" class="balance-patch">{{ balancePatch }}</span>
+            <template v-if="balanceBadges.length > 0">
+              <span
+                v-for="badge in balanceBadges"
+                :key="badge.key"
+                class="balance-badge"
+                :class="`is-${badge.tone}`"
+                :title="badge.detail"
+              >
+                {{ badge.text }}
+              </span>
+            </template>
+            <span v-else class="balance-neutral">大乱斗无额外数值修正</span>
+          </div>
         </div>
       </div>
 
@@ -317,6 +386,15 @@ onMounted(() => {
     <template v-else-if="build">
       <!-- 最佳海克斯强化符文 -->
       <section class="build-section augment-section" aria-label="最佳海克斯强化符文">
+        <AugmentComparator
+          :slots="compareSlots"
+          :build="build"
+          :catalog="augments"
+          @select="handleCompareSelect"
+          @clear="handleCompareClear"
+          @fill-top="handleCompareFillTop"
+        />
+
         <div class="section-head">
           <div>
             <p class="eyebrow">最佳海克斯强化符文</p>
@@ -366,10 +444,14 @@ onMounted(() => {
             :play-count="item.playCount"
             :in-aram-pool="item.inAramPool"
             :recommended="item.recommended"
+            :champion-win-rate="build.winRate"
+            :in-compare="compareIdSet.has(item.augment.id)"
+            @toggle-compare="handleToggleCompare"
           />
         </div>
         <p v-else class="cb-empty" role="status">
-          没有匹配的海克斯，试试更短的关键词（如 发明 / 魔法 / 处决），或关闭「仅看海克斯大乱斗池」。
+          没有匹配的海克斯，试试更短的关键词（如 发明 / 魔法 /
+          处决），或关闭「仅看海克斯大乱斗池」。
         </p>
 
         <p class="augment-footnote">
@@ -401,9 +483,7 @@ onMounted(() => {
             <span class="rune-style-pill is-primary">
               主系 {{ runeStyleNameOf(bestRune.primaryStyleId) }}
             </span>
-            <span class="rune-style-pill">
-              副系 {{ runeStyleNameOf(bestRune.subStyleId) }}
-            </span>
+            <span class="rune-style-pill"> 副系 {{ runeStyleNameOf(bestRune.subStyleId) }} </span>
             <span class="rune-rate">
               胜率 <strong>{{ formatRate(bestRune.winRate) }}</strong>
               <small>选取率 {{ formatRate(bestRune.pickRate) }}</small>
@@ -481,7 +561,11 @@ onMounted(() => {
                       loading="lazy"
                       @error="handleImageError($event)"
                     />
-                    <span v-else class="build-icon-empty" :title="optionIconTitle(id, section.kind)">
+                    <span
+                      v-else
+                      class="build-icon-empty"
+                      :title="optionIconTitle(id, section.kind)"
+                    >
                       <AppIcon name="helmet" :size="12" />
                     </span>
                   </template>
@@ -543,7 +627,11 @@ onMounted(() => {
         <p v-else-if="liveSelfMatches.length === 0" class="cb-empty" role="status">
           暂无真实 LCU 海克斯大乱斗战绩；连接客户端并完成一局后会自动统计你选过的海克斯。
         </p>
-        <p v-else-if="personalScope === 'champion' && allPersonalStats.length > 0" class="cb-empty" role="status">
+        <p
+          v-else-if="personalScope === 'champion' && allPersonalStats.length > 0"
+          class="cb-empty"
+          role="status"
+        >
           该英雄暂时没有海克斯战绩，切换到「全部大乱斗」可查看其他英雄的实绩。
         </p>
         <p v-else class="cb-empty" role="status">
@@ -675,6 +763,69 @@ onMounted(() => {
 
 .head-stat small {
   font-size: 10px;
+  color: var(--muted);
+}
+
+.build-balance {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 5px;
+  margin-top: 6px;
+  padding: 4px 6px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background-color: color-mix(in srgb, var(--surface-strong) 58%, transparent);
+}
+
+.build-balance-label {
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.balance-patch {
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, var(--info) 32%, transparent);
+  border-radius: 999px;
+  background-color: color-mix(in srgb, var(--info) 9%, transparent);
+  font-family: var(--font-num);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1.55;
+  color: var(--info);
+  white-space: nowrap;
+}
+
+.balance-badge {
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-family: var(--font-num);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+  cursor: help;
+}
+
+.balance-badge.is-buff {
+  border-color: color-mix(in srgb, var(--success) 40%, transparent);
+  background-color: color-mix(in srgb, var(--success) 11%, transparent);
+  color: var(--success);
+}
+
+.balance-badge.is-nerf {
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+  background-color: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger);
+}
+
+.balance-neutral {
+  font-size: 10px;
+  line-height: 1.5;
   color: var(--muted);
 }
 

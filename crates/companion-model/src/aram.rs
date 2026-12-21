@@ -2,7 +2,49 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
+pub struct AramBalanceModifier {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dmg_dealt: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dmg_taken: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub healing: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shielding: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ability_haste: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tenacity: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attack_speed: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub movement_speed: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub energy_regen: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mana_regen: Option<f64>,
+}
+
+impl AramBalanceModifier {
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AramBalanceMap {
+    pub patch: Option<String>,
+    pub updated_at: i64,
+    pub source: String,
+    pub champions: std::collections::BTreeMap<i64, AramBalanceModifier>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct AramChampionRank {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance: Option<AramBalanceModifier>,
     pub champion_id: i64,
     pub tier: u8, // 1..=5，0 表示暂无梯队
     pub rank: u32,
@@ -17,6 +59,8 @@ pub struct AramChampionRank {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AramTierList {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance_patch: Option<String>,
     pub updated_at: i64,
     pub source: String, // "opgg-aram"
     pub champions: Vec<AramChampionRank>,
@@ -62,7 +106,7 @@ pub struct ChampionAugmentStat {
     pub win_rate: f64,
     pub pick_rate: f64,
     pub play_count: u64,
-    /// 该强化符文在海克斯大乱斗（ARAM_* 171 枚官方池）中是否也有对应条目
+    /// 该强化符文在海克斯大乱斗（KIWI 官方池）中是否也有对应条目
     pub in_aram_pool: bool,
 }
 
@@ -77,6 +121,10 @@ pub struct AramAugmentGroups {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AramChampionBuild {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance: Option<AramBalanceModifier>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance_patch: Option<String>,
     pub champion_id: i64,
     pub updated_at: i64,
     pub win_rate: f64,

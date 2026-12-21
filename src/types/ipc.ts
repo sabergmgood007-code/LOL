@@ -365,6 +365,28 @@ export interface ScoutingSnapshot {
 
 // —— 大乱斗胜率排行榜与海克斯强化符文（与 Rust companion-model 一致，全部 camelCase） ——
 
+/** 海克斯大乱斗英雄平衡修正（倍率类字段 1 为基准，abilityHaste 为加减值，0 为基准） */
+export interface AramBalanceModifier {
+  dmgDealt?: number | null
+  dmgTaken?: number | null
+  healing?: number | null
+  shielding?: number | null
+  abilityHaste?: number | null
+  tenacity?: number | null
+  attackSpeed?: number | null
+  movementSpeed?: number | null
+  energyRegen?: number | null
+  manaRegen?: number | null
+}
+
+/** 当前版本全英雄大乱斗平衡修正表（key 为英雄 ID 或 Alias 字符串） */
+export interface AramBalanceMap {
+  patch: string | null
+  updatedAt: number
+  source: string
+  champions: Record<string, AramBalanceModifier>
+}
+
 export interface AramChampionRank {
   championId: number
   /** 1..5，0 表示未知 */
@@ -378,12 +400,14 @@ export interface AramChampionRank {
   kda: number
   playCount: number
   roles: string[]
+  balance?: AramBalanceModifier | null
 }
 
 export interface AramTierList {
   updatedAt: number
   source: string
   champions: AramChampionRank[]
+  balancePatch?: string | null
 }
 
 export type AugmentRarity = 'silver' | 'gold' | 'prismatic' | (string & {})
@@ -454,6 +478,8 @@ export interface AramChampionBuild {
   runeOptions: AramRuneOption[]
   augments: AramAugmentGroups
   augmentStatsSource: string
+  balance?: AramBalanceModifier | null
+  balancePatch?: string | null
 }
 
 /** 与 Rust `companion_model::Error::code()` 保持一致；未知错误码按 INTERNAL_ERROR 兜底。 */

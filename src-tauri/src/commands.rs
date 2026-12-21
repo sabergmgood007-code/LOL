@@ -12,7 +12,7 @@ use companion_model::{
     AppEvent, AppSettings, AssetVersion, ChampionRecord, ClientSnapshot, Error, MatchDetail,
     MatchSummary, PlayerNote, Result, ScoutingSnapshot, SummonerProfile,
 };
-use companion_model::{AramChampionBuild, AramTierList, AugmentRecord};
+use companion_model::{AramBalanceMap, AramChampionBuild, AramTierList, AugmentRecord};
 use tauri::State;
 
 use crate::state::AppState;
@@ -211,6 +211,17 @@ pub async fn assets_list_champions(state: State<'_, Arc<AppState>>) -> Result<Ve
 #[tauri::command]
 pub async fn assets_sync_champions(state: State<'_, Arc<AppState>>) -> Result<SyncReport> {
     state.assets.sync_champions().await
+}
+
+#[tauri::command]
+pub async fn aram_get_balance_map(
+    state: State<'_, Arc<AppState>>,
+    force_refresh: Option<bool>,
+) -> Result<AramBalanceMap> {
+    state
+        .assets
+        .aram_balance_map(force_refresh.unwrap_or_default())
+        .await
 }
 
 #[tauri::command]

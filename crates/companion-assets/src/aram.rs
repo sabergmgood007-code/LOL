@@ -15,10 +15,14 @@ impl AssetManager {
 
     pub async fn sync_augments(&self) -> Result<SyncReport> {
         let from_version = self.storage.asset_version("augment")?;
-        let body = self
-            .get_text(&format!("{DRAGON}/zh_cn/v1/cherry-augments.json"))
-            .await?;
-        let records = dictionary(&body)?;
+        let cherry = format!("{DRAGON}/zh_cn/v1/cherry-augments.json");
+        let lists = format!("{DRAGON}/zh_cn/v1/augment-lists.json");
+        let (body, lists, arena) = tokio::join!(
+            self.get_text(&cherry),
+            self.get_text(&lists),
+            self.get_text("https://raw.communitydragon.org/latest/cdragon/arena/zh_cn.json")
+        );
+        let records = dictionary(&body?, lists.as_deref().ok(), arena.as_deref().ok())?;
         self.storage.replace_augments(&records)?;
         Ok(SyncReport {
             kind: "augment".into(),
@@ -60,11 +64,46 @@ impl AssetManager {
         }
     }
 
-    pub async fn aram_tier_list(&self, force_refresh: bool) -> Result<AramTierList> {
-        self.cached("aram.tier_list", force_refresh, async {
-            tier_list(&self.get_text(&format!("{OP}/aram")).await?)
+    pub async fn aram_balance_map(&self, force_refresh: bool) -> Result<AramBalanceMap> {
+        self.cached("aram.balance_map", force_refresh, async {
+            let primary =
+                "https://cdn.jsdelivr.net/npm/balance-buff-viewer-plugin@latest/dist/balance.json";
+            let fallback = "https://unpkg.com/balance-buff-viewer-plugin@latest/dist/balance.json";
+            match self
+                .get_text(primary)
+                .await
+                .and_then(|body| parse_balance_map(&body))
+            {
+                Ok(map) => Ok(map),
+                Err(_) => parse_balance_map(&self.get_text(fallback).await?),
+            }
         })
         .await
+    }
+
+    pub async fn aram_tier_list(&self, force_refresh: bool) -> Result<AramTierList> {
+        let mut list = self
+            .cached("aram.tier_list", force_refresh, async {
+                tier_list(&self.get_text(&format!("{OP}/aram")).await?)
+            })
+            .await?;
+        if let Ok(map) = self.aram_balance_map(force_refresh).await {
+            list.balance_patch = map.patch;
+            for c in &mut list.champions {
+                c.balance = map.champions.get(&c.champion_id).cloned();
+            }
+        }
+        Ok(list)
+    }
+
+    async fn build_augments(&self) -> Result<Vec<AugmentRecord>> {
+        let records = self.list_augments(false)?;
+        if records.iter().all(|r| r.description.trim().is_empty())
+            && self.sync_augments().await.is_ok()
+        {
+            return self.list_augments(false);
+        }
+        Ok(records)
     }
 
     pub async fn aram_champion_build(
@@ -75,30 +114,60 @@ impl AssetManager {
         if champion_id <= 0 {
             return Err(Error::Asset("无效英雄 ID".into()));
         }
-        self.cached(&format!("aram.build.{champion_id}"), force_refresh, async {
-            let aram = format!("{OP}/aram/{champion_id}/none");
-            let arena = format!("{OP}/arena/{champion_id}");
-            let (main, reference, records) =
-                tokio::join!(self.get_text(&aram), self.get_text(&arena), async {
-                    let records = self.list_augments(false)?;
-                    if records.is_empty() {
-                        self.sync_augments().await?;
-                        self.list_augments(false)
-                    } else {
-                        Ok(records)
+        let mut cache_hit = true;
+        let mut fallback_records = None;
+        let mut result = self
+            .cached(&format!("aram.build.{champion_id}"), force_refresh, async {
+                cache_hit = false;
+                let aram = format!("{OP}/aram/{champion_id}/none");
+                let arena = format!("{OP}/arena/{champion_id}");
+                let (main, reference, records) = tokio::join!(
+                    self.get_text(&aram),
+                    self.get_text(&arena),
+                    self.build_augments()
+                );
+                let mut result = match main.and_then(|body| build(champion_id, &body)) {
+                    Ok(result) => result,
+                    Err(err) => {
+                        fallback_records = records.ok();
+                        return Err(err);
                     }
-                });
-            let mut result = build(champion_id, &main?)?;
-            if let (Ok(body), Ok(records)) = (reference, records)
-                && let Ok(groups) = augment_groups(&body, &records)
-                && groups != AramAugmentGroups::default()
+                };
+                if let (Ok(body), Ok(records)) = (reference, records)
+                    && let Ok(groups) = augment_groups(&body, &records)
+                    && groups != AramAugmentGroups::default()
+                {
+                    result.augments = groups;
+                    result.augment_stats_source = "opgg-arena-ref".into();
+                }
+                Ok(result)
+            })
+            .await?;
+        // Cached builds embed a snapshot of the old dictionary.
+        if cache_hit {
+            fallback_records = self.build_augments().await.ok();
+        }
+        if let Some(records) = fallback_records {
+            let pool = augment_pool(&records);
+            let groups = &mut result.augments;
+            for stat in groups
+                .silver
+                .iter_mut()
+                .chain(&mut groups.gold)
+                .chain(&mut groups.prismatic)
             {
-                result.augments = groups;
-                result.augment_stats_source = "opgg-arena-ref".into();
+                if let Some(record) = records.iter().find(|r| r.id == stat.augment.id) {
+                    stat.augment = record.clone();
+                    stat.in_aram_pool =
+                        pool.contains(&record.name) || pool.contains(&pool_key(record));
+                }
             }
-            Ok(result)
-        })
-        .await
+        }
+        if let Ok(map) = self.aram_balance_map(force_refresh).await {
+            result.balance_patch = map.patch;
+            result.balance = map.champions.get(&champion_id).cloned();
+        }
+        Ok(result)
     }
 }
 
@@ -137,6 +206,7 @@ fn rank(v: &Value) -> Option<AramChampionRank> {
             .unwrap_or_default()
     };
     Some(AramChampionRank {
+        balance: None,
         champion_id: v["id"].as_i64()?,
         tier: field("tier") as u8,
         rank: field("rank") as u32,
@@ -164,6 +234,7 @@ fn tier_list(body: &str) -> Result<AramTierList> {
             .then_with(|| b.win_rate.total_cmp(&a.win_rate))
     });
     Ok(AramTierList {
+        balance_patch: None,
         updated_at: now_ms(),
         source: "opgg-aram".into(),
         champions,
@@ -234,7 +305,133 @@ fn build(champion_id: i64, body: &str) -> Result<AramChampionBuild> {
     })
 }
 
-fn dictionary(body: &str) -> Result<Vec<AugmentRecord>> {
+fn parse_balance_map(body: &str) -> Result<AramBalanceMap> {
+    let data: Value = serde_json::from_str(body)?;
+    let mut map = AramBalanceMap {
+        patch: data["_patch"].as_str().map(String::from),
+        updated_at: now_ms(),
+        source: "balance-buff-viewer".into(),
+        ..Default::default()
+    };
+    let mut found = false;
+    for (key, champion) in data.as_object().into_iter().flatten() {
+        let Ok(id) = key.parse::<i64>() else { continue };
+        let stats = &champion["stats"]["aram"];
+        if !stats.is_object() {
+            continue;
+        }
+        let field =
+            |key: &str, neutral: f64| stats[key].as_f64().filter(|v| (v - neutral).abs() >= 1e-6);
+        let modifier = AramBalanceModifier {
+            dmg_dealt: field("dmg_dealt", 1.0),
+            dmg_taken: field("dmg_taken", 1.0),
+            healing: field("healing", 1.0),
+            shielding: field("shielding", 1.0),
+            ability_haste: field("ability_haste", 0.0),
+            tenacity: field("tenacity", 1.0),
+            attack_speed: field("attack_speed", 1.0),
+            movement_speed: field("movement_speed", 0.0),
+            energy_regen: field("energy_regen", 1.0),
+            mana_regen: field("mana_regen", 1.0),
+        };
+        found = true;
+        if !modifier.is_empty() {
+            map.champions.insert(id, modifier);
+        }
+    }
+    if !found {
+        return Err(Error::Asset("缺少大乱斗平衡数据".into()));
+    }
+    Ok(map)
+}
+
+fn evaluate_placeholder(expr: &str, values: &Value) -> Option<String> {
+    let (key, scale) = if let Some((key, factor)) = expr.split_once('*') {
+        (key, factor.parse::<f64>().ok()?)
+    } else if let Some((key, divisor)) = expr.split_once('/') {
+        (key, 1.0 / divisor.parse::<f64>().ok()?)
+    } else {
+        (expr, 1.0)
+    };
+    let (_, value) = values
+        .as_object()?
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(key))?;
+    let n = value.as_f64().or_else(|| {
+        rows(value)
+            .iter()
+            .filter_map(Value::as_f64)
+            .find(|n| n.is_finite())
+    })? * scale;
+    if !n.is_finite() {
+        return None;
+    }
+    let formatted = format!("{n:.1}");
+    Some(
+        if formatted == "-0.0" {
+            "0"
+        } else {
+            formatted.trim_end_matches(".0")
+        }
+        .to_owned(),
+    )
+}
+
+fn render_augment_description(mut raw: &str, data_values: &Value) -> String {
+    let mut out = String::new();
+    while let Some(index) = raw.find(['<', '@', '%']) {
+        out.push_str(&raw[..index]);
+        raw = &raw[index..];
+        if let Some((tag, rest)) = raw.strip_prefix('<').and_then(|s| s.split_once('>')) {
+            if tag.trim_end_matches([' ', '/']).eq_ignore_ascii_case("br") {
+                out.push(' ');
+            }
+            raw = rest;
+        } else if let Some((expr, rest)) = raw.strip_prefix('@').and_then(|s| s.split_once('@')) {
+            if let Some(value) = evaluate_placeholder(expr, data_values) {
+                out.push_str(&value);
+            }
+            raw = rest;
+        } else if let Some((_, rest)) = raw.strip_prefix("%i:").and_then(|s| s.split_once('%')) {
+            raw = rest;
+        } else {
+            out.push(raw.as_bytes()[0] as char);
+            raw = &raw[1..];
+        }
+    }
+    out.push_str(raw);
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn dictionary(body: &str, lists: Option<&str>, arena: Option<&str>) -> Result<Vec<AugmentRecord>> {
+    let optional_json = |body: Option<&str>| {
+        body.and_then(|s| serde_json::from_str::<Value>(s).ok())
+            .unwrap_or_default()
+    };
+    let lists = optional_json(lists);
+    let kiwi: HashSet<_> = rows(&lists)
+        .iter()
+        .filter(|v| v["modeName"] == "KIWI")
+        .flat_map(|v| rows(&v["augmentList"]))
+        .filter_map(|path| string(path).rsplit('/').next().filter(|s| !s.is_empty()))
+        .map(str::to_ascii_lowercase)
+        .collect();
+    #[cfg(test)]
+    println!("KIWI entries={}", kiwi.len());
+    let arena = optional_json(arena);
+    let mut by_id = HashMap::new();
+    let mut by_api = HashMap::new();
+    let mut by_name = HashMap::new();
+    for a in rows(&arena["augments"]) {
+        if let Some(id) = a["id"].as_i64() {
+            by_id.insert(id, a);
+        }
+        let api = string(&a["apiName"]);
+        if !api.is_empty() {
+            by_api.insert(api.to_ascii_lowercase(), a);
+        }
+        by_name.insert(string(&a["name"]), a);
+    }
     let data: Vec<Value> = serde_json::from_str(body)?;
     let records: Vec<_> = data
         .iter()
@@ -244,19 +441,38 @@ fn dictionary(body: &str) -> Result<Vec<AugmentRecord>> {
                 return None;
             }
             let api = string(&v["augmentNameId"]);
+            let id = v["id"].as_i64()?;
+            let lower = api.to_ascii_lowercase();
+            let matched = by_id
+                .get(&id)
+                .or_else(|| by_api.get(&lower))
+                .or_else(|| by_api.get(lower.strip_prefix("aram_")?))
+                .or_else(|| by_name.get(name));
+            let description = matched
+                .and_then(|a| {
+                    ["desc", "tooltip"]
+                        .into_iter()
+                        .map(|k| string(&a[k]))
+                        .find(|s| !s.is_empty())
+                        .map(|raw| render_augment_description(raw, &a["dataValues"]))
+                })
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    render_augment_description(string(&v["summaryDescription"]), &Value::Null)
+                });
             let path = string(&v["augmentSmallIconPath"])
                 .trim_start_matches("/lol-game-data/assets/")
                 .to_ascii_lowercase();
             Some(AugmentRecord {
-                id: v["id"].as_i64()? as i32,
+                id: id as i32,
                 api_name: api.into(),
                 name: name.into(),
-                description: string(&v["summaryDescription"]).into(),
+                description,
                 rarity: string(&v["rarity"])
                     .trim_start_matches('k')
                     .to_ascii_lowercase(),
                 icon_url: format!("{DRAGON}/default/{path}"),
-                is_aram: api.starts_with("ARAM_"),
+                is_aram: kiwi.contains(&lower) || api.starts_with("ARAM_"),
                 tags: rows(&v["augmentDisplayTags"])
                     .iter()
                     .map(|t| string(t).to_owned())
@@ -270,15 +486,22 @@ fn dictionary(body: &str) -> Result<Vec<AugmentRecord>> {
     Ok(records)
 }
 
+fn pool_key(a: &AugmentRecord) -> String {
+    a.api_name.trim_start_matches("ARAM_").to_ascii_lowercase()
+}
+
+fn augment_pool(records: &[AugmentRecord]) -> HashSet<String> {
+    records
+        .iter()
+        .filter(|a| a.is_aram)
+        .flat_map(|a| [a.name.clone(), pool_key(a)])
+        .collect()
+}
+
 fn augment_groups(body: &str, records: &[AugmentRecord]) -> Result<AramAugmentGroups> {
     let json: Value = serde_json::from_str(body)?;
     let by_id: HashMap<_, _> = records.iter().map(|a| (a.id, a)).collect();
-    let key = |a: &AugmentRecord| a.api_name.trim_start_matches("ARAM_").to_ascii_lowercase();
-    let pool: HashSet<_> = records
-        .iter()
-        .filter(|a| a.is_aram)
-        .flat_map(|a| [a.name.clone(), key(a)])
-        .collect();
+    let pool = augment_pool(records);
     let mut groups = AramAugmentGroups::default();
     for g in rows(&json["data"]["augment_group"]) {
         let target = match g["rarity"].as_i64() {
@@ -294,7 +517,7 @@ fn augment_groups(body: &str, records: &[AugmentRecord]) -> Result<AramAugmentGr
                 win_rate: rate(v),
                 pick_rate: number(&v["pick_rate"]),
                 play_count: count(v),
-                in_aram_pool: pool.contains(&a.name) || pool.contains(&key(a)),
+                in_aram_pool: pool.contains(&a.name) || pool.contains(&pool_key(a)),
             })
         }));
         target.sort_by(|a, b| b.win_rate.total_cmp(&a.win_rate));
@@ -305,6 +528,70 @@ fn augment_groups(body: &str, records: &[AugmentRecord]) -> Result<AramAugmentGr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn render_description() {
+        let values = serde_json::json!({"MaxStacks":[null,20], "GrievousAmount":0.40000000596});
+        assert_eq!(
+            render_augment_description(
+                "  @maxstacks@<br>%i:scaleAP% <magicDamage>@GrievousAmount*100@%</magicDamage> @Unknown@<br/>@MaxStacks/10@<br />@MaxStacks*10@ @GrievousAmount*-100@",
+                &values
+            ),
+            "20 40% 2 200 -40"
+        );
+    }
+
+    #[test]
+    fn kiwi_and_localization_priority() {
+        let cherry = r#"[
+            {"id":1,"augmentNameId":"Shared","nameTRA":"共享"},
+            {"id":2,"augmentNameId":"ARAM_Shared","nameTRA":"共享"},
+            {"id":3,"augmentNameId":"Other","nameTRA":" 共享 "},
+            {"id":4,"augmentNameId":"ARAM_Blank","nameTRA":"  "},
+            {"id":5,"augmentNameId":"Fallback","nameTRA":"其他","summaryDescription":"简述"}
+        ]"#;
+        let lists = r#"[{"modeName":"KIWI","augmentList":["Maps/SHARED"]},{"modeName":"OTHER","augmentList":["Other"]}]"#;
+        let arena = r#"{"augments":[
+            {"id":1,"desc":"效果@X@","dataValues":{"x":[3]}},
+            {"apiName":"shared","desc":" ","tooltip":"提示"},
+            {"name":"共享","desc":"中文名匹配"}
+        ]}"#;
+        let records = dictionary(cherry, Some(lists), Some(arena)).unwrap();
+        assert_eq!(
+            records
+                .iter()
+                .map(|r| (r.is_aram, r.description.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (true, "效果3"),
+                (true, "提示"),
+                (false, "中文名匹配"),
+                (false, "简述")
+            ]
+        );
+        let fallback = dictionary(cherry, Some("bad"), None).unwrap();
+        assert!(!fallback[0].is_aram && fallback[1].is_aram);
+    }
+
+    #[test]
+    fn balance_fields_and_neutral_values() {
+        let map = parse_balance_map(r#"{"_patch":"16.24.1",
+            "103":{"stats":{"aram":{"dmg_dealt":1.1,"dmg_taken":0.9,"healing":0.8,"shielding":0.7,
+                "ability_haste":-10,"tenacity":1.2,"attack_speed":1.3,"movement_speed":5,"energy_regen":1.4,"mana_regen":1.5}}},
+            "2":{"stats":{"aram":{"dmg_dealt":1.0000001,"ability_haste":-0.0000001,"movement_speed":0,"healing":1}}},
+            "3":{"stats":{"arena":{"dmg_taken":0.5}}}
+        }"#).unwrap();
+        assert_eq!(map.patch.as_deref(), Some("16.24.1"));
+        assert_eq!(map.champions.len(), 1);
+        assert_eq!(
+            serde_json::to_value(&map.champions[&103]).unwrap(),
+            serde_json::json!({
+                "dmgDealt":1.1,"dmgTaken":0.9,"healing":0.8,"shielding":0.7,"abilityHaste":-10.0,
+                "tenacity":1.2,"attackSpeed":1.3,"movementSpeed":5.0,"energyRegen":1.4,"manaRegen":1.5
+            })
+        );
+        assert!(parse_balance_map("{}").is_err());
+    }
 
     #[test]
     fn ranking_and_build() {
@@ -330,7 +617,7 @@ mod tests {
     }
     #[test]
     fn localized_pool_and_arena_reference() {
-        let records=dictionary(r#"[{"id":1,"augmentNameId":"ARAM_Ping","nameTRA":"？？？","augmentSmallIconPath":"/lol-game-data/assets/ASSETS/X.PNG","rarity":"kPrismatic"},{"id":2,"augmentNameId":"PING","nameTRA":"信号"},{"id":3,"augmentNameId":"Other","nameTRA":"其他"},{"id":4,"nameTRA":""}]"#).unwrap();
+        let records=dictionary(r#"[{"id":1,"augmentNameId":"ARAM_Ping","nameTRA":"？？？","augmentSmallIconPath":"/lol-game-data/assets/ASSETS/X.PNG","rarity":"kPrismatic"},{"id":2,"augmentNameId":"PING","nameTRA":"信号"},{"id":3,"augmentNameId":"Other","nameTRA":"其他"},{"id":4,"nameTRA":""}]"#,None,None).unwrap();
         assert_eq!(records.len(), 3);
         assert_eq!(
             records[0].icon_url,
@@ -355,6 +642,42 @@ mod tests {
             2
         );
     }
+    #[tokio::test]
+    async fn enriches_legacy_cache_without_network() {
+        let m = manager();
+        m.storage
+            .set_meta_cache("aram.tier_list", r#"{"champions":[{"championId":103}]}"#)
+            .unwrap();
+        m.storage
+            .set_meta_cache(
+                "aram.build.103",
+                r#"{"championId":103,"augments":{"gold":[{"augment":{"id":7}}]}}"#,
+            )
+            .unwrap();
+        m.storage
+            .set_meta_cache(
+                "aram.balance_map",
+                r#"{"patch":"test","champions":{"103":{"dmgTaken":0.9}}}"#,
+            )
+            .unwrap();
+        m.storage
+            .replace_augments(&[AugmentRecord {
+                id: 7,
+                description: "效果".into(),
+                is_aram: true,
+                ..Default::default()
+            }])
+            .unwrap();
+        let list = m.aram_tier_list(false).await.unwrap();
+        let b = m.aram_champion_build(103, false).await.unwrap();
+        assert_eq!(list.balance_patch.as_deref(), Some("test"));
+        assert_eq!(b.balance_patch, list.balance_patch);
+        assert_eq!(b.balance, list.champions[0].balance);
+        assert_eq!(b.balance.unwrap().dmg_taken, Some(0.9));
+        assert_eq!(b.augments.gold[0].augment.description, "效果");
+        assert!(b.augments.gold[0].in_aram_pool);
+    }
+
     fn manager() -> AssetManager {
         AssetManager::new(
             std::sync::Arc::new(companion_storage::Storage::open_in_memory().unwrap()),
@@ -369,7 +692,23 @@ mod tests {
         let (list, b) = tokio::join!(m.aram_tier_list(true), m.aram_champion_build(103, true));
         let list = list.unwrap();
         let b = b.unwrap();
-        let n = m.list_augments(true).unwrap().len();
+        let pool = m.list_augments(true).unwrap();
+        let n = pool.len();
+        let described = pool
+            .iter()
+            .filter(|a| a.description.chars().any(|c| ('一'..='鿿').contains(&c)))
+            .count();
+        let modified = list
+            .champions
+            .iter()
+            .filter(|c| c.balance.is_some())
+            .count();
+        println!(
+            "KIWI + ARAM_={n} Chinese={described} modified={modified} balance_patch={:?}",
+            list.balance_patch
+        );
+        assert!(described >= 80 && modified >= 100);
+        assert_eq!(b.balance_patch, list.balance_patch);
         println!(
             "champions={} ARAM={} Ahri rank={} runes={} core={} skill={:?} groups={:?}",
             list.champions.len(),
@@ -384,7 +723,7 @@ mod tests {
                 b.augments.prismatic.len()
             ]
         );
-        assert!(list.champions.len() >= 170 && n >= 160);
+        assert!(list.champions.len() >= 170 && n >= 200);
         assert!(!b.rune_options.is_empty() && !b.core_items.is_empty());
         assert_eq!(b.augment_stats_source, "opgg-arena-ref");
     }

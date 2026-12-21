@@ -6,13 +6,18 @@ import {
   aggregatePersonalAugmentStats,
   aramItemName,
   aramSpellName,
+  balanceToneSummary,
+  buildPreviewBalanceMap,
   buildPreviewChampionBuild,
   buildPreviewTierList,
   filterAndSortAramRanks,
+  formatBalanceBadges,
+  formatBalancePatch,
   formatRate,
   getPreviewAugments,
   rankDelta,
   rarityLabel,
+  resolveChampionBalance,
   runeNameOf,
   runeStyleNameOf,
   searchAugments,
@@ -126,16 +131,60 @@ describe('rankDelta 版本排名升降', () => {
 
 describe('filterAndSortAramRanks 排行榜筛选与排序', () => {
   const ranks: AramChampionRank[] = [
-    makeRank({ championId: 103, tier: 2, rank: 12, winRate: 0.53, pickRate: 0.18, kda: 4.1, roles: ['MAGE', 'ASSASSIN'] }),
-    makeRank({ championId: 222, tier: 1, rank: 2, winRate: 0.57, pickRate: 0.24, kda: 5.2, roles: ['MARKSMAN'] }),
-    makeRank({ championId: 64, tier: 1, rank: 1, winRate: 0.56, pickRate: 0.21, kda: 4.6, roles: ['FIGHTER'] }),
-    makeRank({ championId: 16, tier: 5, rank: 160, winRate: 0.47, pickRate: 0.03, kda: 3.2, roles: ['SUPPORT'] }),
-    makeRank({ championId: 81, tier: 3, rank: 60, winRate: 0.5, pickRate: 0.3, kda: 4.8, roles: ['MARKSMAN', 'MAGE'] }),
+    makeRank({
+      championId: 103,
+      tier: 2,
+      rank: 12,
+      winRate: 0.53,
+      pickRate: 0.18,
+      kda: 4.1,
+      roles: ['MAGE', 'ASSASSIN'],
+    }),
+    makeRank({
+      championId: 222,
+      tier: 1,
+      rank: 2,
+      winRate: 0.57,
+      pickRate: 0.24,
+      kda: 5.2,
+      roles: ['MARKSMAN'],
+    }),
+    makeRank({
+      championId: 64,
+      tier: 1,
+      rank: 1,
+      winRate: 0.56,
+      pickRate: 0.21,
+      kda: 4.6,
+      roles: ['FIGHTER'],
+    }),
+    makeRank({
+      championId: 16,
+      tier: 5,
+      rank: 160,
+      winRate: 0.47,
+      pickRate: 0.03,
+      kda: 3.2,
+      roles: ['SUPPORT'],
+    }),
+    makeRank({
+      championId: 81,
+      tier: 3,
+      rank: 60,
+      winRate: 0.5,
+      pickRate: 0.3,
+      kda: 4.8,
+      roles: ['MARKSMAN', 'MAGE'],
+    }),
   ]
 
   it('中文名与英文 Alias 搜索（大小写不敏感）', () => {
-    expect(filterAndSortAramRanks(ranks, { query: '金克丝' }).map((r) => r.championId)).toEqual([222])
-    expect(filterAndSortAramRanks(ranks, { query: 'ezreal' }).map((r) => r.championId)).toEqual([81])
+    expect(filterAndSortAramRanks(ranks, { query: '金克丝' }).map((r) => r.championId)).toEqual([
+      222,
+    ])
+    expect(filterAndSortAramRanks(ranks, { query: 'ezreal' }).map((r) => r.championId)).toEqual([
+      81,
+    ])
     expect(filterAndSortAramRanks(ranks, { query: '  ' }).length).toBe(5)
     expect(filterAndSortAramRanks(ranks, { query: '不存在' })).toEqual([])
   })
@@ -156,8 +205,14 @@ describe('filterAndSortAramRanks 排行榜筛选与排序', () => {
   it('T1–T5 梯队筛选与定位筛选', () => {
     expect(filterAndSortAramRanks(ranks, { tier: 1 }).map((r) => r.rank)).toEqual([1, 2])
     expect(filterAndSortAramRanks(ranks, { tier: 5 }).map((r) => r.championId)).toEqual([16])
-    expect(filterAndSortAramRanks(ranks, { role: 'marksman' }).map((r) => r.championId).sort()).toEqual([81, 222].sort())
-    expect(filterAndSortAramRanks(ranks, { role: 'MAGE', tier: 2 }).map((r) => r.championId)).toEqual([103])
+    expect(
+      filterAndSortAramRanks(ranks, { role: 'marksman' })
+        .map((r) => r.championId)
+        .sort(),
+    ).toEqual([81, 222].sort())
+    expect(
+      filterAndSortAramRanks(ranks, { role: 'MAGE', tier: 2 }).map((r) => r.championId),
+    ).toEqual([103])
     // tier = 0 / null 表示全部
     expect(filterAndSortAramRanks(ranks, { tier: 0 }).length).toBe(5)
     expect(filterAndSortAramRanks(ranks, { tier: null }).length).toBe(5)
@@ -184,9 +239,31 @@ describe('filterAndSortAramRanks 排行榜筛选与排序', () => {
 })
 
 describe('searchAugments 海克斯 3 选 1 极速搜索', () => {
-  const recA = makeAugment({ id: 1, apiName: 'ARAM_MagicMissile', name: '魔法飞弹', description: '造成额外魔法伤害', rarity: 'silver', tags: ['魔法'] })
-  const recB = makeAugment({ id: 2, apiName: 'ARAM_Inventor', name: '发明家', description: '获得随机成装', rarity: 'gold', tags: ['装备'] })
-  const recNonAram = makeAugment({ id: 3, apiName: 'Arena_Steel', name: '钢铁壁垒', description: '护盾提升双抗', rarity: 'gold', isAram: false, tags: ['防御'] })
+  const recA = makeAugment({
+    id: 1,
+    apiName: 'ARAM_MagicMissile',
+    name: '魔法飞弹',
+    description: '造成额外魔法伤害',
+    rarity: 'silver',
+    tags: ['魔法'],
+  })
+  const recB = makeAugment({
+    id: 2,
+    apiName: 'ARAM_Inventor',
+    name: '发明家',
+    description: '获得随机成装',
+    rarity: 'gold',
+    tags: ['装备'],
+  })
+  const recNonAram = makeAugment({
+    id: 3,
+    apiName: 'Arena_Steel',
+    name: '钢铁壁垒',
+    description: '护盾提升双抗',
+    rarity: 'gold',
+    isAram: false,
+    tags: ['防御'],
+  })
   const groups: AramAugmentGroups = {
     silver: [makeStat(recA, { winRate: 0.58, pickRate: 0.2 })],
     gold: [
@@ -199,9 +276,31 @@ describe('searchAugments 海克斯 3 选 1 极速搜索', () => {
     recA,
     recB,
     recNonAram,
-    makeAugment({ id: 4, apiName: 'ARAM_InventorMaster', name: '发明大师', description: '强化装备效果', rarity: 'prismatic', tags: ['装备'] }),
-    makeAugment({ id: 5, apiName: 'ARAM_FrostTouch', name: '冰霜之触', description: '减速并造成魔法伤害', rarity: 'silver', tags: ['魔法'] }),
-    makeAugment({ id: 6, apiName: 'Arena_EternalEmber', name: '不灭余烬', description: '阵亡后继续灼烧', rarity: 'silver', isAram: false, tags: ['生存'] }),
+    makeAugment({
+      id: 4,
+      apiName: 'ARAM_InventorMaster',
+      name: '发明大师',
+      description: '强化装备效果',
+      rarity: 'prismatic',
+      tags: ['装备'],
+    }),
+    makeAugment({
+      id: 5,
+      apiName: 'ARAM_FrostTouch',
+      name: '冰霜之触',
+      description: '减速并造成魔法伤害',
+      rarity: 'silver',
+      tags: ['魔法'],
+    }),
+    makeAugment({
+      id: 6,
+      apiName: 'Arena_EternalEmber',
+      name: '不灭余烬',
+      description: '阵亡后继续灼烧',
+      rarity: 'silver',
+      isAram: false,
+      tags: ['生存'],
+    }),
   ]
 
   it('无关键词时优先列出该英雄有胜率数据的推荐条目（按胜率排序）', () => {
@@ -223,12 +322,20 @@ describe('searchAugments 海克斯 3 选 1 极速搜索', () => {
 
   it('稀有度筛选与仅看大乱斗池开关', () => {
     expect(searchAugments(groups, catalog, '发明', 'silver', true)).toEqual([])
-    expect(searchAugments(groups, catalog, '发明', 'gold', false).map((r) => r.augment.id)).toEqual([2])
+    expect(searchAugments(groups, catalog, '发明', 'gold', false).map((r) => r.augment.id)).toEqual(
+      [2],
+    )
     expect(searchAugments(groups, catalog, '护盾', 'gold', true)).toEqual([])
-    expect(searchAugments(groups, catalog, '护盾', 'gold', false).map((r) => r.augment.id)).toEqual([3])
-    expect(searchAugments(groups, catalog, '魔法', 'silver', true).map((r) => r.augment.id)).toEqual([1, 5])
+    expect(searchAugments(groups, catalog, '护盾', 'gold', false).map((r) => r.augment.id)).toEqual(
+      [3],
+    )
+    expect(
+      searchAugments(groups, catalog, '魔法', 'silver', true).map((r) => r.augment.id),
+    ).toEqual([1, 5])
     expect(searchAugments(groups, catalog, '灼烧', 'silver', true)).toEqual([])
-    expect(searchAugments(groups, catalog, '灼烧', 'silver', false).map((r) => r.augment.id)).toEqual([6])
+    expect(
+      searchAugments(groups, catalog, '灼烧', 'silver', false).map((r) => r.augment.id),
+    ).toEqual([6])
   })
 
   it('没有推荐条目时可用关键词从词典浏览（受限于大乱斗池开关）', () => {
@@ -239,7 +346,9 @@ describe('searchAugments 海克斯 3 选 1 极速搜索', () => {
         .sort((x, y) => x - y),
     ).toEqual([1, 2, 4, 5])
     expect(searchAugments(empty, catalog, '壁垒', 'all', true)).toEqual([])
-    expect(searchAugments(empty, catalog, '壁垒', 'all', false).map((r) => r.augment.id)).toEqual([3])
+    expect(searchAugments(empty, catalog, '壁垒', 'all', false).map((r) => r.augment.id)).toEqual([
+      3,
+    ])
   })
 })
 
@@ -363,11 +472,9 @@ describe('预览兜底数据', () => {
       ),
     ).toBe(true)
     const recommendedIds = new Set(
-      [
-        ...build.augments.silver,
-        ...build.augments.gold,
-        ...build.augments.prismatic,
-      ].map((stat) => stat.augment.id),
+      [...build.augments.silver, ...build.augments.gold, ...build.augments.prismatic].map(
+        (stat) => stat.augment.id,
+      ),
     )
     const extraPoolAugment = catalog.find(
       (augment) => augment.isAram && !recommendedIds.has(augment.id),
@@ -381,14 +488,192 @@ describe('预览兜底数据', () => {
       true,
     )
     expect(
-      extraResults.some(
-        (item) => item.augment.id === extraPoolAugment?.id && !item.recommended,
-      ),
+      extraResults.some((item) => item.augment.id === extraPoolAugment?.id && !item.recommended),
     ).toBe(true)
   })
 
   it('预览英雄信息与静态 173 英雄表对齐', () => {
     const list = buildPreviewTierList()
     expect(list.champions.every((r) => championById(r.championId) !== undefined)).toBe(true)
+  })
+})
+
+describe('formatBalanceBadges 大乱斗平衡修正格式化', () => {
+  it('空值或无有效修正返回空数组', () => {
+    expect(formatBalanceBadges(null)).toEqual([])
+    expect(formatBalanceBadges(undefined)).toEqual([])
+    expect(formatBalanceBadges({})).toEqual([])
+    expect(
+      formatBalanceBadges({ dmgDealt: 1, dmgTaken: 1, abilityHaste: 0, healing: null }),
+    ).toEqual([])
+  })
+
+  it('输出 / 治疗 / 护盾 / 韧性等倍率：大于 1 为 buff，小于 1 为 nerf', () => {
+    const badges = formatBalanceBadges({
+      dmgDealt: 1.05,
+      healing: 0.85,
+      shielding: 1.2,
+      tenacity: 0.8,
+      attackSpeed: 1.1,
+      movementSpeed: 0.95,
+      energyRegen: 1.25,
+      manaRegen: 0.9,
+    })
+    expect(badges.map((badge) => [badge.key, badge.text, badge.tone])).toEqual([
+      ['dmgDealt', '输出 +5%', 'buff'],
+      ['healing', '治疗 -15%', 'nerf'],
+      ['shielding', '护盾 +20%', 'buff'],
+      ['tenacity', '韧性 -20%', 'nerf'],
+      ['attackSpeed', '攻速 +10%', 'buff'],
+      ['movementSpeed', '移速 -5%', 'nerf'],
+      ['energyRegen', '能量回复 +25%', 'buff'],
+      ['manaRegen', '法力回复 -10%', 'nerf'],
+    ])
+    expect(badges[0]?.label).toBe('输出')
+    expect(badges[0]?.detail).toContain('输出 +5%')
+    expect(badges[0]?.detail).toContain('加强')
+    expect(badges[1]?.detail).toContain('削弱')
+  })
+
+  it('承伤是反向指标：dmgTaken < 1 为 buff（承伤 -5%），dmgTaken > 1 为 nerf（承伤 +15%）', () => {
+    const takenLess = formatBalanceBadges({ dmgTaken: 0.95 })
+    expect(takenLess).toHaveLength(1)
+    expect(takenLess[0]).toMatchObject({
+      key: 'dmgTaken',
+      label: '承伤',
+      text: '承伤 -5%',
+      tone: 'buff',
+    })
+    expect(takenLess[0]?.detail).toContain('加强')
+
+    const takenMore = formatBalanceBadges({ dmgTaken: 1.15 })
+    expect(takenMore).toHaveLength(1)
+    expect(takenMore[0]).toMatchObject({
+      key: 'dmgTaken',
+      label: '承伤',
+      text: '承伤 +15%',
+      tone: 'nerf',
+    })
+    expect(takenMore[0]?.detail).toContain('削弱')
+  })
+
+  it('abilityHaste 为加减值：正数为 buff（急速 +10），负数为 nerf（急速 -20）', () => {
+    const positive = formatBalanceBadges({ abilityHaste: 10 })
+    expect(positive).toHaveLength(1)
+    expect(positive[0]).toMatchObject({ key: 'abilityHaste', text: '急速 +10', tone: 'buff' })
+
+    const negative = formatBalanceBadges({ abilityHaste: -20 })
+    expect(negative).toHaveLength(1)
+    expect(negative[0]).toMatchObject({ key: 'abilityHaste', text: '急速 -20', tone: 'nerf' })
+  })
+
+  it('按固定字段顺序输出完整中文明细', () => {
+    const badges = formatBalanceBadges({
+      dmgDealt: 0.92,
+      dmgTaken: 1.1,
+      shielding: 0.9,
+    })
+    expect(badges.map((badge) => badge.text)).toEqual(['输出 -8%', '承伤 +10%', '护盾 -10%'])
+    expect(badges.every((badge) => badge.tone === 'nerf')).toBe(true)
+  })
+})
+
+describe('balanceToneSummary 整体倾向与版本号', () => {
+  it('纯加强 / 纯削弱 / 有得有失的调整 / 无修正', () => {
+    const buff = balanceToneSummary({ dmgDealt: 1.05, dmgTaken: 0.95 })
+    expect(buff).toMatchObject({ tone: 'buff', shortText: '加强' })
+    expect(buff.tooltip).toContain('输出 +5%')
+
+    const nerf = balanceToneSummary({ dmgDealt: 0.9, dmgTaken: 1.1 })
+    expect(nerf).toMatchObject({ tone: 'nerf', shortText: '削弱' })
+
+    const mixed = balanceToneSummary({ dmgDealt: 1.05, healing: 0.8 })
+    expect(mixed).toMatchObject({ tone: 'mixed', shortText: '调整' })
+    expect(mixed.tooltip).toContain('输出 +5%')
+    expect(mixed.tooltip).toContain('治疗 -20%')
+
+    const neutral = balanceToneSummary(null)
+    expect(neutral.tone).toBe('neutral')
+    expect(neutral.tooltip).toBe('大乱斗无额外数值修正')
+    expect(balanceToneSummary({})).toMatchObject({ tone: 'neutral' })
+  })
+
+  it('formatBalancePatch 统一带 v 前缀', () => {
+    expect(formatBalancePatch('16.24.1')).toBe('v16.24.1')
+    expect(formatBalancePatch(' v16.24.1 ')).toBe('v16.24.1')
+    expect(formatBalancePatch(null)).toBeNull()
+    expect(formatBalancePatch('')).toBeNull()
+  })
+
+  it('resolveChampionBalance 内联优先，其次按 ID / Alias 回退 balanceMap', () => {
+    const map = {
+      patch: '16.24.1',
+      updatedAt: 1,
+      source: '测试',
+      champions: {
+        '103': { healing: 0.9 },
+        Akali: { dmgTaken: 0.95, tenacity: 1.2 },
+      },
+    }
+    const inline = { dmgDealt: 1.05 }
+    expect(resolveChampionBalance(103, inline, map, 'Ahri')).toBe(inline)
+    expect(resolveChampionBalance(103, null, map, 'Ahri')).toEqual({ healing: 0.9 })
+    expect(resolveChampionBalance(84, null, map, 'akali')).toEqual({
+      dmgTaken: 0.95,
+      tenacity: 1.2,
+    })
+    expect(resolveChampionBalance(222, null, map, 'Jinx')).toBeNull()
+    expect(resolveChampionBalance(103, {})).toBeNull()
+  })
+})
+
+describe('预览示例内置平衡修正', () => {
+  it('预览榜单 / 构筑内置代表性英雄平衡修正与版本号', () => {
+    const list = buildPreviewTierList()
+    expect(list.balancePatch).toBe('16.24.1')
+    const ahri = list.champions.find((rank) => rank.championId === 103)
+    const lux = list.champions.find((rank) => rank.championId === 99)
+    const ziggs = list.champions.find((rank) => rank.championId === 115)
+    const leeSin = list.champions.find((rank) => rank.championId === 64)
+    const akali = list.champions.find((rank) => rank.championId === 84)
+    const alistar = list.champions.find((rank) => rank.championId === 12)
+    expect(ahri?.balance).toEqual({ healing: 0.9 })
+    expect(lux?.balance).toEqual({ dmgDealt: 0.9, dmgTaken: 1.1, shielding: 0.9 })
+    expect(ziggs?.balance).toEqual({ dmgDealt: 0.92, dmgTaken: 1.2, abilityHaste: -20 })
+    expect(leeSin?.balance).toEqual({
+      dmgDealt: 1.05,
+      dmgTaken: 0.95,
+      healing: 1.1,
+      shielding: 1.2,
+    })
+    expect(akali?.balance).toEqual({ dmgTaken: 0.95, tenacity: 1.2 })
+    expect(alistar?.balance).toEqual({ dmgDealt: 0.95, dmgTaken: 1.05, healing: 0.8 })
+
+    const luxTone = balanceToneSummary(lux?.balance)
+    expect(luxTone).toMatchObject({ tone: 'nerf', shortText: '削弱' })
+    const leeSinTone = balanceToneSummary(leeSin?.balance)
+    expect(leeSinTone).toMatchObject({ tone: 'buff', shortText: '加强' })
+    const alistarTone = balanceToneSummary(alistar?.balance)
+    expect(alistarTone).toMatchObject({ tone: 'nerf', shortText: '削弱' })
+    const riven = list.champions.find((rank) => rank.championId === 92)
+    expect(riven?.balance).toEqual({ dmgDealt: 1.08, dmgTaken: 1.06 })
+    expect(balanceToneSummary(riven?.balance)).toMatchObject({ tone: 'mixed', shortText: '调整' })
+
+    const build = buildPreviewChampionBuild(64)
+    expect(build.balancePatch).toBe('16.24.1')
+    expect(build.balance).toEqual(leeSin?.balance)
+    const jinx = list.champions.find((rank) => rank.championId === 222)
+    expect(jinx?.balance).toEqual({ attackSpeed: 1.1, dmgTaken: 1.12 })
+    expect(balanceToneSummary(jinx?.balance)).toMatchObject({ tone: 'mixed', shortText: '调整' })
+    expect(buildPreviewChampionBuild(1).balance).toBeNull()
+  })
+
+  it('预览平衡修正表带「预览示例」来源并可按英雄 ID 查询', () => {
+    const map = buildPreviewBalanceMap()
+    expect(map.source).toContain('预览示例')
+    expect(map.patch).toBe('16.24.1')
+    expect(map.champions['103']).toEqual({ healing: 0.9 })
+    expect(map.champions['64']?.dmgDealt).toBe(1.05)
+    expect(Object.keys(map.champions).length).toBeGreaterThanOrEqual(6)
   })
 })

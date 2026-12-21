@@ -3,16 +3,20 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 
 import ChampionBuildPanel from '@/components/aram/ChampionBuildPanel.vue'
+import SynergySetsPanel from '@/components/aram/SynergySetsPanel.vue'
 import TierBadge from '@/components/aram/TierBadge.vue'
 import AppIcon from '@/components/icons/AppIcon.vue'
 import PageHeader from '@/components/layout/PageHeader.vue'
 import {
   ROLE_LABELS,
   ROLE_OPTIONS,
+  balanceToneSummary,
   filterAndSortAramRanks,
   formatRate,
   rankDelta,
+  resolveChampionBalance,
   type AramRankSortBy,
+  type BalanceToneSummary,
 } from '@/lib/aram'
 import { championSquareUrl, handleImageError } from '@/lib/assets'
 import { championById } from '@/lib/champions'
@@ -23,7 +27,7 @@ import { useAssetsStore } from '@/stores/assets'
 import { useAutomationStore } from '@/stores/automation'
 import { useClientStore } from '@/stores/client'
 import { useMatchesStore } from '@/stores/matches'
-import type { AramChampionRank } from '@/types/ipc'
+import type { AramBalanceModifier, AramChampionRank, AugmentRecord } from '@/types/ipc'
 
 const TIER_FILTERS: ReadonlyArray<{ id: number; label: string }> = [
   { id: 0, label: '全部' },
@@ -47,9 +51,36 @@ const automationStore = useAutomationStore()
 const clientStore = useClientStore()
 const matchesStore = useMatchesStore()
 
-const { tierList, loadingTier, error, usingFallback, hasTierList } = storeToRefs(aramStore)
+const {
+  tierList,
+  augments,
+  balanceMap,
+  compareSlots,
+  loadingTier,
+  error,
+  usingFallback,
+  hasTierList,
+} = storeToRefs(aramStore)
 const { aramBench, loaded: automationLoaded, saveError } = storeToRefs(automationStore)
 const { champSelect, phase } = storeToRefs(clientStore)
+
+// —— 顶部视图切换：英雄梯队与构筑 / 海克斯羁绊一图流 ——
+
+type AramViewMode = 'build' | 'synergy'
+const viewMode = ref<AramViewMode>('build')
+
+const compareIds = computed(() => {
+  const ids = new Set<number>()
+  for (const slot of compareSlots.value) {
+    if (slot) ids.add(slot.id)
+  }
+  return ids
+})
+
+function sendToCompare(augment: AugmentRecord) {
+  aramStore.addToCompare(augment)
+  viewMode.value = 'build'
+}
 
 // —— 排行榜筛选与排序 ——
 
@@ -78,18 +109,29 @@ interface RankRow extends AramChampionRank {
   displayName: string
   alias: string
   primaryRole: string
+  balance: AramBalanceModifier | null
+  balanceTone: BalanceToneSummary
 }
 
 const rows = computed<RankRow[]>(() =>
   filteredRanks.value.map((rank) => {
     const found = championById(rank.championId)
     const firstRole = rank.roles[0] ?? ''
+    const alias = found?.alias ?? ''
+    const balance = resolveChampionBalance(
+      rank.championId,
+      rank.balance ?? null,
+      balanceMap.value,
+      alias || null,
+    )
     return {
       ...rank,
       delta: rankDelta(rank.rank, rank.rankPrevPatch),
       displayName: found?.name ?? `英雄 #${rank.championId}`,
-      alias: found?.alias ?? '',
+      alias,
       primaryRole: ROLE_LABELS[firstRole.toUpperCase()] ?? (firstRole || '未知定位'),
+      balance,
+      balanceTone: balanceToneSummary(balance),
     }
   }),
 )
@@ -154,6 +196,8 @@ interface LiveChampionCard {
   tier: number
   winRateText: string
   isLocal: boolean
+  balance: AramBalanceModifier | null
+  balanceTone: BalanceToneSummary
 }
 
 const liveCards = computed<LiveChampionCard[]>(() => {
@@ -179,13 +223,22 @@ const liveCards = computed<LiveChampionCard[]>(() => {
   return entries.map((entry) => {
     const champion = championById(entry.id)
     const rank = aramStore.rankOf(entry.id)
+    const alias = champion?.alias ?? ''
+    const balance = resolveChampionBalance(
+      entry.id,
+      rank?.balance ?? null,
+      balanceMap.value,
+      alias || null,
+    )
     return {
       id: entry.id,
       name: champion?.name ?? `英雄 #${entry.id}`,
-      alias: champion?.alias ?? '',
+      alias,
       tier: rank?.tier ?? 0,
       winRateText: formatRate(rank?.winRate),
       isLocal: entry.isLocal,
+      balance,
+      balanceTone: balanceToneSummary(balance),
     }
   })
 })
@@ -241,6 +294,7 @@ watch(
 onMounted(() => {
   void aramStore.ensureTierListLoaded()
   void aramStore.ensureAugmentsLoaded()
+  void aramStore.ensureBalanceMapLoaded()
   void automationStore.ensureLoaded()
   void assetsStore.loadVersions()
   if (clientStore.isConnected && clientStore.summoner) {
@@ -265,6 +319,34 @@ watch(
       title="大乱斗胜率排行榜"
       description="参考 OP.GG 的大乱斗梯队榜、单英雄最佳海克斯强化符文速查与大乱斗构筑；选人阶段自动联动当前英雄与备战席。"
     />
+
+    <!-- 视图切换：英雄梯队与构筑 / 海克斯羁绊一图流 -->
+    <div class="view-switch" role="tablist" aria-label="大乱斗视图切换">
+      <button
+        type="button"
+        role="tab"
+        class="view-switch-pill"
+        :class="{ 'is-active': viewMode === 'build' }"
+        :aria-selected="viewMode === 'build'"
+        data-view="build"
+        @click="viewMode = 'build'"
+      >
+        <AppIcon name="trophy" :size="14" />
+        <span>英雄梯队与构筑</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="view-switch-pill"
+        :class="{ 'is-active': viewMode === 'synergy' }"
+        :aria-selected="viewMode === 'synergy'"
+        data-view="synergy"
+        @click="viewMode = 'synergy'"
+      >
+        <AppIcon name="sparkles" :size="14" />
+        <span>海克斯羁绊一图流</span>
+      </button>
+    </div>
 
     <!-- 选人期实时梯队横幅 -->
     <section v-if="showLiveBanner" class="panel live-banner" aria-label="选人实时梯队">
@@ -320,6 +402,14 @@ watch(
               <span class="live-meta-row">
                 <span v-if="card.isLocal" class="local-tag">当前持有</span>
                 <span class="live-win">胜率 {{ card.winRateText }}</span>
+                <span
+                  v-if="card.balanceTone.tone !== 'neutral'"
+                  class="balance-pill is-compact"
+                  :class="`is-${card.balanceTone.tone}`"
+                  :title="card.balanceTone.tooltip"
+                >
+                  {{ card.balanceTone.shortText }}
+                </span>
               </span>
             </span>
           </button>
@@ -353,7 +443,8 @@ watch(
     <p v-if="usingFallback" class="aram-preview-note" role="status">
       <AppIcon name="info" :size="14" />
       <span>
-        预览示例：当前未检测到桌面客户端，展示内置的 173 位英雄示例榜单与海克斯示例词典；在桌面客户端中会自动读取真实后端数据。
+        预览示例：当前未检测到桌面客户端，展示内置的 173 位英雄示例榜单、海克斯示例词典（含 8
+        大羁绊核心成员）与示例平衡修正；在桌面客户端中会自动读取真实后端数据。
       </span>
     </p>
 
@@ -374,7 +465,15 @@ watch(
       <span>同步心愿单失败：{{ saveError }}</span>
     </p>
 
-    <div class="aram-grid">
+    <SynergySetsPanel
+      v-if="viewMode === 'synergy'"
+      :catalog="augments"
+      :using-fallback="usingFallback"
+      :compare-ids="compareIds"
+      @send-to-compare="sendToCompare"
+    />
+
+    <div v-else class="aram-grid">
       <!-- 左栏：大乱斗胜率排行榜 -->
       <section class="panel tier-panel" aria-label="大乱斗胜率排行榜">
         <div class="tier-toolbar">
@@ -534,6 +633,14 @@ watch(
                 <span class="rank-name-group">
                   <span class="rank-name">{{ row.displayName }}</span>
                   <span class="role-pill">{{ row.primaryRole }}</span>
+                  <span
+                    v-if="row.balanceTone.tone !== 'neutral'"
+                    class="balance-pill"
+                    :class="`is-${row.balanceTone.tone}`"
+                    :title="row.balanceTone.tooltip"
+                  >
+                    {{ row.balanceTone.shortText }}
+                  </span>
                 </span>
               </span>
 
@@ -617,6 +724,90 @@ watch(
   margin-bottom: 0;
 }
 
+/* —— 顶部视图切换胶囊 —— */
+
+.view-switch {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background-color: color-mix(in srgb, var(--surface-strong) 68%, transparent);
+}
+
+.view-switch-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 13px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--muted);
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease,
+    border-color 150ms ease;
+}
+
+.view-switch-pill:hover {
+  color: var(--ink);
+}
+
+.view-switch-pill.is-active {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background-color: var(--accent-strong);
+  color: var(--on-accent);
+  font-weight: 600;
+  box-shadow: 0 6px 14px -10px var(--accent-strong);
+}
+
+/* —— 平衡修正徽标（榜单行 / 备战席卡片） —— */
+
+.balance-pill {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.55;
+  white-space: nowrap;
+  cursor: help;
+}
+
+.balance-pill.is-buff {
+  border-color: color-mix(in srgb, var(--success) 42%, transparent);
+  background-color: color-mix(in srgb, var(--success) 12%, transparent);
+  color: var(--success);
+}
+
+.balance-pill.is-nerf {
+  border-color: color-mix(in srgb, var(--danger) 42%, transparent);
+  background-color: color-mix(in srgb, var(--danger) 11%, transparent);
+  color: var(--danger);
+}
+
+.balance-pill.is-mixed {
+  border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+  background-color: color-mix(in srgb, var(--gold-soft) 55%, transparent);
+  color: var(--warn);
+}
+
+.balance-pill.is-compact {
+  padding: 0 4px;
+  font-size: 8.5px;
+  line-height: 1.5;
+}
+
 /* —— 选人实时横幅 —— */
 
 .live-banner {
@@ -626,11 +817,7 @@ watch(
   padding: 11px 13px;
   border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
   background:
-    linear-gradient(
-      120deg,
-      color-mix(in srgb, var(--accent) 10%, transparent),
-      transparent 55%
-    ),
+    linear-gradient(120deg, color-mix(in srgb, var(--accent) 10%, transparent), transparent 55%),
     var(--surface);
 }
 

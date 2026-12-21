@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import type {
   AppSettings,
   AppliedRunePage,
+  AramBalanceMap,
   AramChampionBuild,
   AramTierList,
   AssetVersion,
@@ -66,10 +67,11 @@ export const assetsCommands = {
 }
 
 export const aramCommands = {
-  tierList: (forceRefresh = false) =>
-    invoke<AramTierList>('aram_get_tier_list', { forceRefresh }),
+  tierList: (forceRefresh = false) => invoke<AramTierList>('aram_get_tier_list', { forceRefresh }),
   championBuild: (championId: number, forceRefresh = false) =>
     invoke<AramChampionBuild>('aram_get_champion_build', { championId, forceRefresh }),
   listAugments: (aramOnly = true) => invoke<AugmentRecord[]>('aram_list_augments', { aramOnly }),
   syncAugments: () => invoke<SyncReport>('aram_sync_augments'),
+  balanceMap: (forceRefresh = false) =>
+    invoke<AramBalanceMap>('aram_get_balance_map', { forceRefresh }),
 }

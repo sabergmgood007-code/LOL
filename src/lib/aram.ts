@@ -11,8 +11,11 @@
 import { CHAMPIONS, championById } from '@/lib/champions'
 import { itemName } from '@/lib/demo'
 import { RUNE_PATHS, STAT_SHARD_ROWS } from '@/lib/runes'
+import { AUGMENT_FALLBACK_SUMMARIES } from '@/lib/synergies'
 import type {
   AramAugmentGroups,
+  AramBalanceMap,
+  AramBalanceModifier,
   AramChampionBuild,
   AramChampionRank,
   AramItemOption,
@@ -87,6 +90,235 @@ export function formatRate(value: number | null | undefined, digits = 1): string
 
 export function roleLabel(role: string): string {
   return ROLE_LABELS[role.toUpperCase()] ?? role
+}
+
+// —— 海克斯大乱斗平衡修正（Buff / Nerf 数值格式化） ——
+
+export type BalanceBadgeTone = 'buff' | 'nerf'
+
+export interface BalanceBadge {
+  key: string
+  label: string
+  /** 直接可展示的紧凑文案，如「输出 +5%」「承伤 -5%」「急速 -20」 */
+  text: string
+  tone: BalanceBadgeTone
+  /** hover 完整中文说明 */
+  detail: string
+}
+
+export interface BalanceToneSummary {
+  tone: 'buff' | 'nerf' | 'mixed' | 'neutral'
+  shortText: string
+  tooltip: string
+}
+
+type BalanceFieldKey =
+  | 'dmgDealt'
+  | 'dmgTaken'
+  | 'healing'
+  | 'shielding'
+  | 'abilityHaste'
+  | 'tenacity'
+  | 'attackSpeed'
+  | 'movementSpeed'
+  | 'energyRegen'
+  | 'manaRegen'
+
+interface BalanceFieldMeta {
+  key: BalanceFieldKey
+  label: string
+  /** ratio：数值为倍率（1 为基准）；inverse-ratio：倍率越低越是加强；flat：直接加减值 */
+  kind: 'ratio' | 'inverse-ratio' | 'flat'
+  improveHint: string
+  worsenHint: string
+}
+
+const BALANCE_FIELDS: readonly BalanceFieldMeta[] = [
+  {
+    key: 'dmgDealt',
+    label: '输出',
+    kind: 'ratio',
+    improveHint: '造成的伤害提高，加强',
+    worsenHint: '造成的伤害降低，削弱',
+  },
+  {
+    key: 'dmgTaken',
+    label: '承伤',
+    kind: 'inverse-ratio',
+    improveHint: '受到的伤害降低，加强',
+    worsenHint: '受到的伤害提高，削弱',
+  },
+  {
+    key: 'healing',
+    label: '治疗',
+    kind: 'ratio',
+    improveHint: '治疗量提高，加强',
+    worsenHint: '治疗量降低，削弱',
+  },
+  {
+    key: 'shielding',
+    label: '护盾',
+    kind: 'ratio',
+    improveHint: '护盾值提高，加强',
+    worsenHint: '护盾值降低，削弱',
+  },
+  {
+    key: 'abilityHaste',
+    label: '急速',
+    kind: 'flat',
+    improveHint: '技能急速提高，加强',
+    worsenHint: '技能急速降低，削弱',
+  },
+  {
+    key: 'tenacity',
+    label: '韧性',
+    kind: 'ratio',
+    improveHint: '韧性提高，加强',
+    worsenHint: '韧性降低，削弱',
+  },
+  {
+    key: 'attackSpeed',
+    label: '攻速',
+    kind: 'ratio',
+    improveHint: '攻击速度提高，加强',
+    worsenHint: '攻击速度降低，削弱',
+  },
+  {
+    key: 'movementSpeed',
+    label: '移速',
+    kind: 'ratio',
+    improveHint: '移动速度提高，加强',
+    worsenHint: '移动速度降低，削弱',
+  },
+  {
+    key: 'energyRegen',
+    label: '能量回复',
+    kind: 'ratio',
+    improveHint: '能量回复提高，加强',
+    worsenHint: '能量回复降低，削弱',
+  },
+  {
+    key: 'manaRegen',
+    label: '法力回复',
+    kind: 'ratio',
+    improveHint: '法力回复提高，加强',
+    worsenHint: '法力回复降低，削弱',
+  },
+]
+
+function formatSignedPercent(pct: number): string {
+  const rounded = Math.round(pct * 10) / 10
+  const abs = Math.abs(rounded)
+  const absText = Number.isInteger(abs) ? String(abs) : abs.toFixed(1)
+  return `${rounded > 0 ? '+' : '-'}${absText}%`
+}
+
+function formatSignedFlat(value: number): string {
+  const rounded = Math.round(value * 10) / 10
+  const abs = Math.abs(rounded)
+  const absText = Number.isInteger(abs) ? String(abs) : abs.toFixed(1)
+  return `${rounded > 0 ? '+' : '-'}${absText}`
+}
+
+function buildBalanceBadge(
+  meta: BalanceFieldMeta,
+  raw: number | null | undefined,
+): BalanceBadge | null {
+  if (raw === null || raw === undefined || !Number.isFinite(raw)) return null
+  if (meta.kind === 'flat') {
+    if (Math.abs(raw) < 0.05) return null
+    const delta = Math.round(raw * 10) / 10
+    if (delta === 0) return null
+    const tone: BalanceBadgeTone = delta > 0 ? 'buff' : 'nerf'
+    const textValue = formatSignedFlat(delta)
+    return {
+      key: meta.key,
+      label: meta.label,
+      text: `${meta.label} ${textValue}`,
+      tone,
+      detail: `${meta.label} ${textValue}（${tone === 'buff' ? meta.improveHint : meta.worsenHint}）`,
+    }
+  }
+  const ratio = raw
+  const pct = (ratio - 1) * 100
+  const roundedPct = Math.round(pct * 10) / 10
+  if (Math.abs(roundedPct) < 0.05) return null
+  const rise = roundedPct > 0
+  const tone: BalanceBadgeTone =
+    meta.kind === 'inverse-ratio' ? (rise ? 'nerf' : 'buff') : rise ? 'buff' : 'nerf'
+  const textValue = formatSignedPercent(roundedPct)
+  return {
+    key: meta.key,
+    label: meta.label,
+    text: `${meta.label} ${textValue}`,
+    tone,
+    detail: `${meta.label} ${textValue}（${tone === 'buff' ? meta.improveHint : meta.worsenHint}）`,
+  }
+}
+
+/**
+ * 把大乱斗平衡修正格式化为紧凑 Buff / Nerf 徽标列表。
+ * 注意承伤是反向指标：承受伤害倍率 < 1 才是加强（buff），> 1 是削弱（nerf）。
+ */
+export function formatBalanceBadges(
+  balance: AramBalanceModifier | null | undefined,
+): BalanceBadge[] {
+  if (!balance) return []
+  const badges: BalanceBadge[] = []
+  for (const meta of BALANCE_FIELDS) {
+    const badge = buildBalanceBadge(meta, balance[meta.key])
+    if (badge) badges.push(badge)
+  }
+  return badges
+}
+
+/** 汇总整体平衡倾向：纯加强 / 纯削弱 / 有得有失的调整 / 无修正 */
+export function balanceToneSummary(
+  balance: AramBalanceModifier | null | undefined,
+): BalanceToneSummary {
+  const badges = formatBalanceBadges(balance)
+  if (badges.length === 0) {
+    return { tone: 'neutral', shortText: '无修正', tooltip: '大乱斗无额外数值修正' }
+  }
+  const hasBuff = badges.some((badge) => badge.tone === 'buff')
+  const hasNerf = badges.some((badge) => badge.tone === 'nerf')
+  const tone: BalanceToneSummary['tone'] = hasBuff && hasNerf ? 'mixed' : hasBuff ? 'buff' : 'nerf'
+  const shortText = tone === 'mixed' ? '调整' : tone === 'buff' ? '加强' : '削弱'
+  return {
+    tone,
+    shortText,
+    tooltip: `大乱斗平衡修正：${badges.map((badge) => badge.detail).join('；')}`,
+  }
+}
+
+/** 优先取榜单/构筑内联 balance，缺失时回退到全英雄 balanceMap（兼容 ID 或 Alias 作为 key） */
+export function resolveChampionBalance(
+  championId: number,
+  inline: AramBalanceModifier | null | undefined,
+  map?: AramBalanceMap | null,
+  alias?: string | null,
+): AramBalanceModifier | null {
+  if (inline && Object.keys(inline).length > 0) return inline
+  const champions = map?.champions
+  if (!champions) return null
+  const byId = champions[String(championId)]
+  if (byId) return byId
+  if (alias) {
+    const byAlias = champions[alias]
+    if (byAlias) return byAlias
+    const aliasLower = alias.toLowerCase()
+    for (const [key, value] of Object.entries(champions)) {
+      if (key.toLowerCase() === aliasLower) return value
+    }
+  }
+  return null
+}
+
+/** 版本号统一显示为 v16.24.1 */
+export function formatBalancePatch(patch: string | null | undefined): string | null {
+  const trimmed = patch?.trim()
+  if (!trimmed) return null
+  return trimmed.startsWith('v') ? trimmed : `v${trimmed}`
 }
 
 // —— 符文 / 装备 / 召唤师技能中文名 ——
@@ -263,10 +495,7 @@ export function filterAndSortAramRanks(
 
   const filtered = ranks.filter((rank) => {
     if (tierFilter !== null && safeTier(rank.tier) !== tierFilter) return false
-    if (
-      roleFilter &&
-      !rank.roles.some((item) => item.trim().toUpperCase() === roleFilter)
-    ) {
+    if (roleFilter && !rank.roles.some((item) => item.trim().toUpperCase() === roleFilter)) {
       return false
     }
     if (keyword) {
@@ -624,6 +853,28 @@ function previewRolesFor(championId: number, alias?: string): string[] {
   return pool ? [...pool] : ['MAGE']
 }
 
+const PREVIEW_BALANCE_PATCH = '16.24.1'
+
+/** 预览示例里的代表性英雄平衡修正（真实数值仅桌面端后端下发；预览只用于展示效果） */
+const PREVIEW_BALANCE_BY_ALIAS: Readonly<Record<string, AramBalanceModifier>> = {
+  Ahri: { healing: 0.9 },
+  Lux: { dmgDealt: 0.9, dmgTaken: 1.1, shielding: 0.9 },
+  Ziggs: { dmgDealt: 0.92, dmgTaken: 1.2, abilityHaste: -20 },
+  LeeSin: { dmgDealt: 1.05, dmgTaken: 0.95, healing: 1.1, shielding: 1.2 },
+  Akali: { dmgTaken: 0.95, tenacity: 1.2 },
+  Alistar: { dmgDealt: 0.95, dmgTaken: 1.05, healing: 0.8 },
+  Sona: { healing: 1.1, shielding: 1.15, manaRegen: 1.2 },
+  Katarina: { dmgDealt: 1.08, dmgTaken: 0.92, abilityHaste: 15 },
+  Riven: { dmgDealt: 1.08, dmgTaken: 1.06 },
+  Jinx: { attackSpeed: 1.1, dmgTaken: 1.12 },
+}
+
+function previewBalanceFor(alias: string | undefined): AramBalanceModifier | null {
+  if (!alias) return null
+  const found = PREVIEW_BALANCE_BY_ALIAS[alias]
+  return found ? { ...found } : null
+}
+
 let previewTierListCache: AramTierList | null = null
 
 /** 预览用 173 位英雄大乱斗榜单（确定性生成，带「预览示例」标识） */
@@ -642,23 +893,27 @@ export function buildPreviewTierList(): AramTierList {
     }
   })
 
-  const sorted = [...entries].sort(
-    (a, b) => b.winRate - a.winRate || a.championId - b.championId,
-  )
+  const sorted = [...entries].sort((a, b) => b.winRate - a.winRate || a.championId - b.championId)
   const total = sorted.length
 
   const champions: AramChampionRank[] = sorted.map((entry, index) => {
     const rank = index + 1
     const percentile = rank / total
-    const tier = percentile <= 0.1 ? 1 : percentile <= 0.32 ? 2 : percentile <= 0.62 ? 3 : percentile <= 0.84 ? 4 : 5
+    const tier =
+      percentile <= 0.1
+        ? 1
+        : percentile <= 0.32
+          ? 2
+          : percentile <= 0.62
+            ? 3
+            : percentile <= 0.84
+              ? 4
+              : 5
     const prevRoll = seeded(entry.seed, 23)
     const rankPrevPatch =
       prevRoll < 0.16
         ? null
-        : Math.max(
-            1,
-            Math.min(total, rank + Math.round((seeded(entry.seed, 29) - 0.5) * 10)),
-          )
+        : Math.max(1, Math.min(total, rank + Math.round((seeded(entry.seed, 29) - 0.5) * 10)))
     return {
       championId: entry.championId,
       tier,
@@ -669,6 +924,7 @@ export function buildPreviewTierList(): AramTierList {
       kda: entry.kda,
       playCount: entry.playCount,
       roles: previewRolesFor(entry.championId, entry.alias),
+      balance: previewBalanceFor(entry.alias),
     }
   })
 
@@ -676,8 +932,28 @@ export function buildPreviewTierList(): AramTierList {
     updatedAt: Date.now(),
     source: `${PREVIEW_SOURCE_LABEL} · OP.GG 参考`,
     champions,
+    balancePatch: PREVIEW_BALANCE_PATCH,
   }
   return previewTierListCache
+}
+
+let previewBalanceMapCache: AramBalanceMap | null = null
+
+/** 预览用全英雄平衡修正表（从预览榜单提取，保持同一份确定性数据） */
+export function buildPreviewBalanceMap(): AramBalanceMap {
+  if (previewBalanceMapCache) return previewBalanceMapCache
+  const list = buildPreviewTierList()
+  const champions: Record<string, AramBalanceModifier> = {}
+  for (const entry of list.champions) {
+    if (entry.balance) champions[String(entry.championId)] = { ...entry.balance }
+  }
+  previewBalanceMapCache = {
+    patch: list.balancePatch ?? PREVIEW_BALANCE_PATCH,
+    updatedAt: list.updatedAt,
+    source: `${PREVIEW_SOURCE_LABEL} · 大乱斗平衡修正`,
+    champions,
+  }
+  return previewBalanceMapCache
 }
 
 interface PreviewAugmentDefinition {
@@ -690,7 +966,7 @@ interface PreviewAugmentDefinition {
   tags: string[]
 }
 
-const PREVIEW_AUGMENT_DEFINITIONS: readonly PreviewAugmentDefinition[] = [
+const PREVIEW_BASE_AUGMENT_DEFINITIONS: readonly PreviewAugmentDefinition[] = [
   {
     id: 1001,
     apiName: 'ARAM_Inventor',
@@ -882,6 +1158,156 @@ const PREVIEW_AUGMENT_DEFINITIONS: readonly PreviewAugmentDefinition[] = [
   },
 ]
 
+interface PreviewSynergyAugmentSeed {
+  apiName: string
+  name: string
+  rarity: RarityKey
+  tags: string[]
+}
+
+/** 与 `SYNERGY_SETS` 对齐的核心 KIWI 海克斯成员（官方 apiName + 官方中文名），保证预览模式一图流完整展示 */
+const PREVIEW_SYNERGY_AUGMENT_SEEDS: readonly PreviewSynergyAugmentSeed[] = [
+  // 金币雨 · 经济发育
+  { apiName: 'Goldrend', name: '夺金', rarity: 'gold', tags: ['经济', '金币'] },
+  { apiName: 'Donation', name: '捐赠', rarity: 'silver', tags: ['经济', '金币'] },
+  { apiName: 'ARAM_ApexInventor', name: '尖端发明家', rarity: 'gold', tags: ['装备', '经济'] },
+  {
+    apiName: 'ARAM_FromBeginningToEnd',
+    name: '有始有终',
+    rarity: 'silver',
+    tags: ['经济', '金币'],
+  },
+  {
+    apiName: 'ARAM_Upgrade_Collector',
+    name: '升级：收集者',
+    rarity: 'prismatic',
+    tags: ['装备', '处决'],
+  },
+  { apiName: 'ARAM_Stats', name: '属性！', rarity: 'silver', tags: ['成长', '属性'] },
+  { apiName: 'ARAM_StatsOnStats', name: '属性叠属性！', rarity: 'gold', tags: ['成长', '属性'] },
+  {
+    apiName: 'ARAM_StatsOnStatsOnStats',
+    name: '属性叠属性叠属性！',
+    rarity: 'prismatic',
+    tags: ['成长', '属性'],
+  },
+  // 俯冲炸弹 · 复活自爆
+  { apiName: 'ARAM_DiveBomber', name: '俯冲轰炸', rarity: 'gold', tags: ['自爆', '复活'] },
+  { apiName: 'ARAM_ClownCollege', name: '小丑学院', rarity: 'prismatic', tags: ['自爆', '复活'] },
+  { apiName: 'ARAM_SpiritBomb', name: '灵魄炸弹', rarity: 'silver', tags: ['自爆', '范围'] },
+  { apiName: 'Snowbomb', name: '冰雪爆裂', rarity: 'gold', tags: ['自爆', '雪球'] },
+  { apiName: 'ARAM_GetExcited', name: '罪恶快感', rarity: 'silver', tags: ['击杀', '加速'] },
+  { apiName: 'GetJinxed', name: '罪恶快感！', rarity: 'gold', tags: ['击杀', '加速'] },
+  // 叠角龙 · 无限成长
+  { apiName: 'ARAM_StackosaurusRex', name: '叠角龙', rarity: 'prismatic', tags: ['成长', '叠层'] },
+  {
+    apiName: 'ARAM_Quest_SteelYourHeart',
+    name: '钢化你心',
+    rarity: 'gold',
+    tags: ['成长', '坦克'],
+  },
+  { apiName: 'ARAM_PhenomenalEvil', name: '超凡邪恶', rarity: 'silver', tags: ['成长', '法术'] },
+  { apiName: 'ARAM_TankEngine', name: '坦克引擎', rarity: 'gold', tags: ['成长', '坦克'] },
+  { apiName: 'ARAM_Goliath', name: '歌利亚巨人', rarity: 'gold', tags: ['坦克', '韧性'] },
+  { apiName: 'SoulEater', name: '吞噬灵魂', rarity: 'silver', tags: ['成长', '吸血'] },
+  // 大法师 · 无限技能（ARAM_MagicMissile 已在基础词典中）
+  { apiName: 'ARAM_Archmage', name: '大法师', rarity: 'prismatic', tags: ['急速', '法术'] },
+  { apiName: 'ARAM_Eureka', name: '尤里卡', rarity: 'gold', tags: ['法力', '急速'] },
+  { apiName: 'ARAM_Recursion', name: '循环往复', rarity: 'silver', tags: ['急速', '冷却'] },
+  { apiName: 'InfiniteRecursion', name: '无限循环往复', rarity: 'gold', tags: ['急速', '冷却'] },
+  {
+    apiName: 'ARAM_SpecializedRecursion',
+    name: '急速之追求',
+    rarity: 'silver',
+    tags: ['急速', '冷却'],
+  },
+  {
+    apiName: 'ARAM_BreadAndButter',
+    name: '面包和黄油',
+    rarity: 'silver',
+    tags: ['主技能', '急速'],
+  },
+  { apiName: 'ARAM_BreadAndCheese', name: '面包和奶酪', rarity: 'gold', tags: ['主技能', '法力'] },
+  { apiName: 'ARAM_BreadAndJam', name: '面包和果酱', rarity: 'gold', tags: ['主技能', '冷却'] },
+  { apiName: 'ARAM_Overflow', name: '溢流', rarity: 'prismatic', tags: ['法力', '法术'] },
+  // 下雪天 · 超级雪球（Snowbomb 已在俯冲炸弹中）
+  { apiName: 'ARAM_Snowday', name: '下雪天', rarity: 'gold', tags: ['雪球', '控制'] },
+  {
+    apiName: 'BiggestSnowballEver',
+    name: '史上最大雪球',
+    rarity: 'prismatic',
+    tags: ['雪球', '开团'],
+  },
+  { apiName: 'GoldenSnowball', name: '神圣雪球', rarity: 'gold', tags: ['雪球', '护盾'] },
+  { apiName: 'PinballSnowball', name: '弹球', rarity: 'silver', tags: ['雪球', '范围'] },
+  { apiName: 'ARAM_Flashy', name: '闪现向前', rarity: 'silver', tags: ['位移', '加速'] },
+  { apiName: 'Flash2', name: '闪闪现现', rarity: 'gold', tags: ['位移', '冷却'] },
+  // 小蜜蜂 · 特效召唤
+  { apiName: 'BEES', name: '小蜜蜂！！！', rarity: 'prismatic', tags: ['召唤', '特效'] },
+  { apiName: 'BouncingBees', name: '弹跳蜜蜂', rarity: 'gold', tags: ['召唤', '特效'] },
+  { apiName: 'ARAM_Minionmancer', name: '仆从大师', rarity: 'gold', tags: ['召唤', '仆从'] },
+  { apiName: 'TickleMonster', name: '嗡嗡怪兽', rarity: 'silver', tags: ['特效', '攻速'] },
+  { apiName: 'ARAM_DualWield', name: '双刀流', rarity: 'silver', tags: ['特效', '攻击'] },
+  { apiName: 'ARAM_Typhoon', name: '台风', rarity: 'gold', tags: ['特效', '范围'] },
+  { apiName: 'ARAM_EtherealWeapon', name: '虚幻武器', rarity: 'silver', tags: ['特效', '魔法'] },
+  { apiName: 'ARAM_TapDancer', name: '踢踏舞', rarity: 'silver', tags: ['攻速', '移速'] },
+  // 暴击处决 · 极致爆发
+  {
+    apiName: 'ARAM_JeweledGauntlet',
+    name: '珠光护手',
+    rarity: 'prismatic',
+    tags: ['暴击', '法术'],
+  },
+  { apiName: 'JeweledBracelet', name: '珠光手镯', rarity: 'gold', tags: ['暴击', '法术'] },
+  { apiName: 'ARAM_ItsCritical', name: '关键暴击', rarity: 'gold', tags: ['暴击', '伤害'] },
+  { apiName: 'CriticalRhythm', name: '暴击律动', rarity: 'silver', tags: ['暴击', '攻速'] },
+  { apiName: 'ARAM_CriticalHealing', name: '会心治疗', rarity: 'silver', tags: ['暴击', '回复'] },
+  { apiName: 'ARAM_Vulnerability', name: '易损', rarity: 'gold', tags: ['暴击', '增伤'] },
+  { apiName: 'ARAM_ThreadtheNeedle', name: '穿针引线', rarity: 'silver', tags: ['暴击', '穿透'] },
+  { apiName: 'GlassCannon', name: '玻璃大炮', rarity: 'gold', tags: ['爆发', '伤害'] },
+  // 终极刷新 · 大招连发
+  {
+    apiName: 'ARAM_UltimateRevolution',
+    name: '终极刷新',
+    rarity: 'prismatic',
+    tags: ['终极技能', '冷却'],
+  },
+  { apiName: 'UltimateAwakening', name: '终极唤醒', rarity: 'gold', tags: ['终极技能', '冷却'] },
+  {
+    apiName: 'UltimateRecursion',
+    name: '终极循环往复',
+    rarity: 'gold',
+    tags: ['终极技能', '冷却'],
+  },
+  {
+    apiName: 'ARAM_UltimateUnstoppable',
+    name: '终极不可阻挡',
+    rarity: 'gold',
+    tags: ['终极技能', '免控'],
+  },
+  {
+    apiName: 'ARAM_ItsKillingTime',
+    name: '杀戮时间到了',
+    rarity: 'silver',
+    tags: ['终极技能', '爆发'],
+  },
+  { apiName: 'FinalForm', name: '最终形态', rarity: 'gold', tags: ['终极技能', '强化'] },
+  { apiName: 'ARAM_FeyMagic', name: '精怪魔法', rarity: 'silver', tags: ['终极技能', '冷却'] },
+]
+
+const PREVIEW_AUGMENT_DEFINITIONS: readonly PreviewAugmentDefinition[] = [
+  ...PREVIEW_BASE_AUGMENT_DEFINITIONS,
+  ...PREVIEW_SYNERGY_AUGMENT_SEEDS.map((seed, index) => ({
+    id: 4001 + index,
+    apiName: seed.apiName,
+    name: seed.name,
+    description: AUGMENT_FALLBACK_SUMMARIES[seed.apiName] ?? '',
+    rarity: seed.rarity,
+    isAram: true,
+    tags: [...seed.tags],
+  })),
+]
+
 function previewAugmentIconUrl(rarity: string, glyph: string): string {
   const palettes: Record<string, [string, string]> = {
     gold: ['#7a4b00', '#f2c14e'],
@@ -896,7 +1322,7 @@ function previewAugmentIconUrl(rarity: string, glyph: string): string {
 
 let previewAugmentsCache: AugmentRecord[] | null = null
 
-/** 预览用海克斯词典（21 条，涵盖银 / 金 / 棱彩与少量非大乱斗池条目） */
+/** 预览用海克斯词典（涵盖银 / 金 / 棱彩、少量非大乱斗池条目与 8 大羁绊核心 KIWI 成员） */
 export function getPreviewAugments(): AugmentRecord[] {
   if (previewAugmentsCache) return previewAugmentsCache
   previewAugmentsCache = PREVIEW_AUGMENT_DEFINITIONS.map((definition) => ({
@@ -1146,11 +1572,12 @@ export function buildPreviewChampionBuild(championId: number): AramChampionBuild
   const rank = tierList.champions.find((item) => item.championId === id)
   const seed = hashSeed(`build:${id}`)
   const role = previewPrimaryRole(id)
-  const itemSet = PREVIEW_ITEM_SETS[role] ?? PREVIEW_ITEM_SETS.MAGE ?? {
-    starter: [[1056, 2003]],
-    boots: [3020],
-    core: [[6655, 3020, 3089]],
-  }
+  const itemSet = PREVIEW_ITEM_SETS[role] ??
+    PREVIEW_ITEM_SETS.MAGE ?? {
+      starter: [[1056, 2003]],
+      boots: [3020],
+      core: [[6655, 3020, 3089]],
+    }
   const runePages = PREVIEW_RUNE_PAGES[role] ?? PREVIEW_RUNE_PAGES.MAGE ?? []
 
   const runeOptions: AramRuneOption[] = runePages.map((page, index) => ({
@@ -1187,6 +1614,8 @@ export function buildPreviewChampionBuild(championId: number): AramChampionBuild
     runeOptions,
     augments: previewAugmentGroupsFor(id),
     augmentStatsSource: `${PREVIEW_SOURCE_LABEL} · OP.GG 强化热度参考`,
+    balance: previewBalanceFor(championById(id)?.alias),
+    balancePatch: PREVIEW_BALANCE_PATCH,
   }
 
   previewBuildCache.set(id, build)

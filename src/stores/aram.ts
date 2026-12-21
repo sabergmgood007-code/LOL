@@ -2,6 +2,7 @@ import { computed, ref, shallowRef } from 'vue'
 import { defineStore } from 'pinia'
 
 import {
+  buildPreviewBalanceMap,
   buildPreviewChampionBuild,
   buildPreviewTierList,
   getPreviewAugments,
@@ -9,6 +10,7 @@ import {
 import { aramCommands } from '@/lib/ipc/commands'
 import { toIpcError } from '@/lib/ipc/errors'
 import type {
+  AramBalanceMap,
   AramChampionBuild,
   AramChampionRank,
   AramTierList,
@@ -29,6 +31,7 @@ function isTauriRuntime(): boolean {
  */
 export const useAramStore = defineStore('aram', () => {
   const tierList = shallowRef<AramTierList | null>(null)
+  const balanceMap = shallowRef<AramBalanceMap | null>(null)
   const augments = shallowRef<AugmentRecord[]>([])
   const buildsByChampionId = shallowRef<Record<number, AramChampionBuild>>({})
   const loadingTier = ref(false)
@@ -37,6 +40,8 @@ export const useAramStore = defineStore('aram', () => {
   const syncingAugments = ref(false)
   const error = shallowRef<string | null>(null)
   const usingFallback = ref(false)
+  /** 局内三选一对比器槽位（最多 3 枚，跨视图保留） */
+  const compareSlots = shallowRef<Array<AugmentRecord | null>>([null, null, null])
 
   const augmentById = computed<Map<number, AugmentRecord>>(
     () => new Map(augments.value.map((augment) => [augment.id, augment])),
@@ -50,6 +55,7 @@ export const useAramStore = defineStore('aram', () => {
 
   let tierRequest: Promise<void> | null = null
   let augmentRequest: Promise<void> | null = null
+  let balanceRequest: Promise<void> | null = null
   const buildRequests = new Map<number, Promise<AramChampionBuild | null>>()
 
   function setBuildLoading(championId: number, loading: boolean) {
@@ -67,6 +73,11 @@ export const useAramStore = defineStore('aram', () => {
 
   function usePreviewAugments() {
     augments.value = getPreviewAugments()
+    usingFallback.value = true
+  }
+
+  function usePreviewBalanceMap() {
+    balanceMap.value = buildPreviewBalanceMap()
     usingFallback.value = true
   }
 
@@ -128,6 +139,36 @@ export const useAramStore = defineStore('aram', () => {
     }
   }
 
+  async function fetchBalanceMap(forceRefresh: boolean): Promise<void> {
+    if (!isTauriRuntime()) {
+      usePreviewBalanceMap()
+      return
+    }
+    try {
+      const result = await aramCommands.balanceMap(forceRefresh)
+      balanceMap.value = {
+        patch: result.patch ?? null,
+        updatedAt: result.updatedAt,
+        source: result.source,
+        champions: result.champions && typeof result.champions === 'object' ? result.champions : {},
+      }
+    } catch {
+      // 平衡修正表是可选增强数据：失败时保留内联在榜单 / 构筑里的 balance，不打断主流程
+      balanceMap.value = null
+    }
+  }
+
+  /** 加载全英雄大乱斗平衡修正表（可选；内联在榜单与构筑里的 balance 优先） */
+  function ensureBalanceMapLoaded(forceRefresh = false): Promise<void> {
+    if (balanceMap.value && !forceRefresh) return Promise.resolve()
+    if (balanceRequest && !forceRefresh) return balanceRequest
+    const request = fetchBalanceMap(forceRefresh).finally(() => {
+      if (balanceRequest === request) balanceRequest = null
+    })
+    balanceRequest = request
+    return request
+  }
+
   /** 加载海克斯中文词典（用于强化卡补全、战绩页图标与个人统计） */
   function ensureAugmentsLoaded(): Promise<void> {
     if (augments.value.length > 0) return Promise.resolve()
@@ -177,11 +218,10 @@ export const useAramStore = defineStore('aram', () => {
     if (pending && !forceRefresh) return pending
 
     setBuildLoading(id, true)
-    const request = fetchChampionBuild(id, forceRefresh)
-      .finally(() => {
-        setBuildLoading(id, false)
-        if (buildRequests.get(id) === request) buildRequests.delete(id)
-      })
+    const request = fetchChampionBuild(id, forceRefresh).finally(() => {
+      setBuildLoading(id, false)
+      if (buildRequests.get(id) === request) buildRequests.delete(id)
+    })
     buildRequests.set(id, request)
     return request
   }
@@ -221,11 +261,79 @@ export const useAramStore = defineStore('aram', () => {
     return buildsByChampionId.value[championId] ?? null
   }
 
+  // —— 局内三选一对比器槽位 ——
+
+  function normalizeSlots(
+    slots: readonly (AugmentRecord | null | undefined)[],
+  ): Array<AugmentRecord | null> {
+    const next: Array<AugmentRecord | null> = [null, null, null]
+    slots.slice(0, 3).forEach((slot, index) => {
+      next[index] = slot ?? null
+    })
+    return next
+  }
+
+  function setCompareSlot(index: number, augment: AugmentRecord | null) {
+    if (!Number.isInteger(index) || index < 0 || index > 2) return
+    const next = [...compareSlots.value]
+    next[index] = augment
+    compareSlots.value = next
+  }
+
+  function setCompareSlots(slots: readonly (AugmentRecord | null | undefined)[]) {
+    compareSlots.value = normalizeSlots(slots)
+  }
+
+  function clearCompareSlots() {
+    compareSlots.value = [null, null, null]
+  }
+
+  /** 加入对比：已存在返回原槽位；否则填首个空槽，满槽时替换第 3 槽 */
+  function addToCompare(augment: AugmentRecord | null | undefined): number | null {
+    if (!augment) return null
+    const existingIndex = compareSlots.value.findIndex((slot) => slot?.id === augment.id)
+    if (existingIndex >= 0) return existingIndex
+    const next = [...compareSlots.value]
+    let target = next.findIndex((slot) => slot === null)
+    if (target < 0) target = next.length - 1
+    next[target] = augment
+    compareSlots.value = next
+    return target
+  }
+
+  /** 卡片「+ 对比 / 已选对比」切换：已选则移出，否则加入首个空槽 */
+  function toggleCompare(
+    augment: AugmentRecord | null | undefined,
+  ): 'added' | 'removed' | 'replaced' {
+    if (!augment) return 'removed'
+    const existingIndex = compareSlots.value.findIndex((slot) => slot?.id === augment.id)
+    if (existingIndex >= 0) {
+      const next = [...compareSlots.value]
+      next[existingIndex] = null
+      compareSlots.value = next
+      return 'removed'
+    }
+    const hadEmpty = compareSlots.value.some((slot) => slot === null)
+    addToCompare(augment)
+    return hadEmpty ? 'added' : 'replaced'
+  }
+
+  function removeCompareSlot(index: number) {
+    setCompareSlot(index, null)
+  }
+
+  function isInCompare(augment: AugmentRecord | null | undefined): boolean {
+    if (!augment) return false
+    return compareSlots.value.some((slot) => slot?.id === augment.id)
+  }
+
   return {
     tierList,
+    balanceMap,
     augments,
     augmentById,
     buildsByChampionId,
+    compareSlots,
     loadingTier,
     loadingAugments,
     loadingBuildIds,
@@ -236,10 +344,18 @@ export const useAramStore = defineStore('aram', () => {
     // 动作
     ensureTierListLoaded,
     refreshTierList,
+    ensureBalanceMapLoaded,
     ensureAugmentsLoaded,
     loadChampionBuild,
     syncAugments,
     rankOf,
     buildOf,
+    setCompareSlot,
+    setCompareSlots,
+    clearCompareSlots,
+    addToCompare,
+    toggleCompare,
+    removeCompareSlot,
+    isInCompare,
   }
 })
