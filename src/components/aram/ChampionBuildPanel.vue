@@ -21,6 +21,7 @@ import {
   runeNameOf,
   runeStyleNameOf,
   searchAugments,
+  sortAramRuneOptions,
   type RarityKey,
 } from '@/lib/aram'
 import { runeDescriptionOf } from '@/lib/runes'
@@ -168,11 +169,14 @@ function handleToggleCompare(augment: AugmentRecord) {
 
 // —— 大乱斗符文与一键写入 ——
 
-const bestRune = computed<AramRuneOption | null>(() => {
-  const options = build.value?.runeOptions ?? []
-  if (options.length === 0) return null
-  return [...options].sort((a, b) => b.winRate - a.winRate)[0] ?? null
-})
+/** 该英雄前 3 套真实 OP.GG 符文页：优先按选取率降序（次级胜率降序），默认第 1 套最主流 */
+const runeOptionPages = computed<AramRuneOption[]>(() =>
+  sortAramRuneOptions(build.value?.runeOptions ?? [], 3),
+)
+const selectedRuneIndex = ref(0)
+const bestRune = computed<AramRuneOption | null>(
+  () => runeOptionPages.value[selectedRuneIndex.value] ?? runeOptionPages.value[0] ?? null,
+)
 
 type RunePerkVariant = 'path' | 'keystone' | 'rune' | 'shard'
 
@@ -286,10 +290,15 @@ watch(
     keyword.value = ''
     rarityFilter.value = 'all'
     runeFeedback.value = null
+    selectedRuneIndex.value = 0
     aramStore.clearCompareSlots()
     void aramStore.ensureAugmentsLoaded()
   },
 )
+
+watch(build, () => {
+  selectedRuneIndex.value = 0
+})
 
 onMounted(() => {
   void aramStore.ensureAugmentsLoaded()
@@ -471,7 +480,9 @@ onMounted(() => {
 
         <p class="augment-footnote">
           <AppIcon name="info" :size="12" />
-          <span>OP.GG 强化热度参考 · CommunityDragon 中文词典</span>
+          <span>
+            大乱斗出装/符文/加点来自 OP.GG 实时统计 · 海克斯胜率参考 OP.GG 斗魂竞技场（仅作强度参考）
+          </span>
         </p>
       </section>
 
@@ -480,7 +491,7 @@ onMounted(() => {
         <div class="section-head">
           <div>
             <p class="eyebrow">大乱斗符文</p>
-            <h3 class="section-title">最高胜率符文页</h3>
+            <h3 class="section-title">最主流符文页</h3>
           </div>
           <button
             type="button"
@@ -494,6 +505,42 @@ onMounted(() => {
         </div>
 
         <template v-if="bestRune">
+          <div
+            v-if="runeOptionPages.length > 0"
+            class="aram-rune-tabs"
+            role="tablist"
+            aria-label="大乱斗推荐符文方案"
+          >
+            <button
+              v-for="(option, index) in runeOptionPages"
+              :key="`${option.primaryStyleId}-${option.subStyleId}-${index}`"
+              type="button"
+              role="tab"
+              class="aram-rune-tab"
+              :class="{ 'is-active': selectedRuneIndex === index }"
+              :aria-selected="selectedRuneIndex === index"
+              :aria-label="`大乱斗方案 ${index + 1}：${runeNameOf(option.selectedPerkIds[0] ?? 0)} · ${runeStyleNameOf(option.subStyleId)}`"
+              @click="selectedRuneIndex = index"
+            >
+              <RuneIcon
+                :id="option.selectedPerkIds[0] ?? 0"
+                variant="keystone"
+                :size="24"
+                :active="selectedRuneIndex === index"
+              />
+              <span class="aram-rune-tab-text">
+                <span class="aram-rune-tab-title">
+                  {{ runeNameOf(option.selectedPerkIds[0] ?? 0) }} ·
+                  {{ runeStyleNameOf(option.subStyleId) }}
+                </span>
+                <span class="aram-rune-tab-meta">
+                  <span v-if="index === 0" class="aram-rune-popular">最主流</span>
+                  胜率 {{ formatRate(option.winRate) }} · 选取 {{ formatRate(option.pickRate) }}
+                </span>
+              </span>
+            </button>
+          </div>
+
           <div class="rune-summary">
             <span class="rune-style-pill is-primary">
               <RuneIcon
@@ -1179,6 +1226,87 @@ onMounted(() => {
 .apply-rune-button:disabled {
   cursor: not-allowed;
   opacity: 0.55;
+}
+
+.aram-rune-tabs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(148px, 1fr));
+  gap: 5px;
+}
+
+.aram-rune-tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 5px 7px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background-color: color-mix(in srgb, var(--surface-strong) 68%, transparent);
+  text-align: left;
+  font: inherit;
+  color: var(--muted);
+  cursor: pointer;
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease,
+    box-shadow 150ms ease;
+}
+
+.aram-rune-tab:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+
+.aram-rune-tab.is-active {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--line));
+  background-color: color-mix(in srgb, var(--accent) 10%, var(--surface-strong));
+  box-shadow: 0 5px 14px -10px var(--accent-strong);
+}
+
+.aram-rune-tab-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.aram-rune-tab-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.aram-rune-tab-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-num);
+  font-size: 9px;
+  line-height: 1.35;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.aram-rune-tab.is-active .aram-rune-tab-meta {
+  color: var(--accent-ink);
+}
+
+.aram-rune-popular {
+  flex: none;
+  padding: 0 4px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  background-color: color-mix(in srgb, var(--accent) 12%, transparent);
+  font-family: inherit;
+  font-size: 8.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--accent-ink);
 }
 
 .rune-summary {

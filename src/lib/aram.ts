@@ -356,45 +356,70 @@ export function runeStyleNameOf(styleId: number): string {
 /** 大乱斗常用装备中文名（Data Dragon / 腾讯 CDN 图标用 ID 拼装） */
 export const ARAM_ITEM_NAMES: Readonly<Record<number, string>> = {
   1001: '速度之靴',
+  1028: '红水晶',
+  1036: '长剑',
+  1038: '暴风之剑',
+  1042: '短剑',
   1054: '多兰之盾',
   1055: '多兰之刃',
   1056: '多兰之戒',
   2003: '生命药水',
+  2031: '复用型药水',
   2051: '守护者号角',
   2052: '守护者法球',
   2053: '守护者战锤',
   2054: '守护者之眼',
   2055: '控制守卫',
   3006: '狂战士胫甲',
+  3009: '轻灵之靴',
   3020: '法师之靴',
   3031: '无尽之刃',
+  3032: '育恩塔尔荒野箭',
   3033: '凡性的提醒',
   3036: '多米尼克领主的致意',
   3047: '铁板靴',
   3053: '斯特拉克的挑战护手',
   3068: '日炎圣盾',
+  3070: '女神之泪',
   3071: '黑色切割者',
   3072: '饮血剑',
   3078: '三相之力',
   3083: '狂徒铠甲',
+  3085: '卢安娜的飓风',
   3089: '灭世者的死亡之帽',
+  3100: '巫妖之祸',
   3102: '女妖面纱',
+  3108: '恶魔法典',
   3111: '水银之靴',
+  3112: '守护者法球',
+  3114: '禁忌雕像',
   3116: '瑞莱的冰晶节杖',
   3117: '轻灵之靴',
+  3118: '残疫',
+  3133: '考尔菲德的战锤',
+  3134: '锯齿短匕',
   3135: '虚空之杖',
   3143: '兰顿之兆',
+  3145: '海克斯科技发电机',
   3153: '破败王者之刃',
   3157: '中娅沙漏',
   3158: '明朗之靴',
   3165: '莫雷洛秘典',
+  3504: '炽热香炉',
   3742: '亡者的板甲',
+  3802: '遗失的章节',
+  3803: '催化神石',
+  4645: '影焰',
+  4646: '风暴狂涌',
   6333: '死亡之舞',
+  6610: '焚天',
+  6617: '月石再生器',
   6653: '兰德里的苦楚',
   6655: '卢登的激荡',
   6672: '不朽盾弓',
+  6673: '不朽盾弓',
+  6676: '收集者',
   6692: '星蚀',
-  4645: '影焰',
 }
 
 export function aramItemName(itemId: number): string {
@@ -409,6 +434,7 @@ const ARAM_SPELL_NAMES: Readonly<Record<number, string>> = {
   7: '治疗术',
   11: '惩戒',
   12: '传送',
+  13: '清晰术',
   14: '引燃',
   21: '屏障',
   32: '雪球',
@@ -417,6 +443,19 @@ const ARAM_SPELL_NAMES: Readonly<Record<number, string>> = {
 
 export function aramSpellName(spellId: number): string {
   return ARAM_SPELL_NAMES[spellId] ?? `技能 ${spellId}`
+}
+
+/**
+ * 大乱斗推荐符文页按主流度排序：优先选取率降序，其次胜率降序。
+ * 避免 0.9%~2.9% 选取率的冷门高胜率页盖过 32%~60% 选取率的主流页。
+ */
+export function sortAramRuneOptions(
+  options: readonly AramRuneOption[],
+  limit?: number,
+): AramRuneOption[] {
+  const sorted = [...options].sort((a, b) => b.pickRate - a.pickRate || b.winRate - a.winRate)
+  if (limit === undefined) return sorted
+  return sorted.slice(0, Math.max(0, limit))
 }
 
 // —— 版本排名升降 ——

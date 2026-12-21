@@ -94,27 +94,31 @@ watch(
   overflow: hidden;
 }
 
+/*
+ * 稀有度只用深黑曜石底色 + 细金属边框 + 柔和外发光区分；
+ * 图腾保持 Riot 原图的干净纯白，绝不再用 sepia / saturate / hue-rotate 给原图染色。
+ */
 .augment-icon.is-silver {
-  border-color: #a6b4c7;
-  background: radial-gradient(circle at 50% 22%, #2c3545 0%, #161b25 78%);
+  border-color: #c2cedf;
+  background: radial-gradient(circle at 50% 22%, #222936 0%, #12161f 78%);
 }
 
 .augment-icon.is-gold {
-  border-color: #dfb153;
-  background: radial-gradient(circle at 50% 22%, #3a2e19 0%, #18140d 78%);
+  border-color: #e6b95c;
+  background: radial-gradient(circle at 50% 22%, #241d11 0%, #110e09 78%);
   box-shadow:
     inset 0 1px 0 rgb(255 232 170 / 0.22),
-    0 3px 10px -5px rgb(196 140 34 / 0.55);
+    0 3px 10px -5px rgb(230 185 92 / 0.5);
 }
 
 .augment-icon.is-prismatic {
   border: 1.5px solid transparent;
   background:
-    radial-gradient(circle at 50% 22%, #2b2142 0%, #141726 78%) padding-box,
+    radial-gradient(circle at 50% 22%, #1c1730 0%, #0f101c 78%) padding-box,
     linear-gradient(135deg, #6ee7f9 0%, #a78bfa 50%, #f472b6 100%) border-box;
   box-shadow:
     inset 0 1px 0 rgb(224 204 255 / 0.22),
-    0 3px 10px -5px rgb(167 139 250 / 0.55);
+    0 3px 10px -5px rgb(167 139 250 / 0.5);
 }
 
 .augment-icon-img {
@@ -126,16 +130,15 @@ watch(
 }
 
 .augment-icon.is-silver .augment-icon-img {
-  filter: brightness(1.04) drop-shadow(0 0 3px rgb(203 213 225 / 0.28));
+  filter: brightness(1.04) drop-shadow(0 1px 2px rgb(0 0 0 / 0.6));
 }
 
 .augment-icon.is-gold .augment-icon-img {
-  filter: sepia(0.62) saturate(2.3) hue-rotate(-6deg) brightness(1.06)
-    drop-shadow(0 0 4px rgb(245 194 84 / 0.35));
+  filter: brightness(1.05) drop-shadow(0 0 4px rgb(245 198 92 / 0.42));
 }
 
 .augment-icon.is-prismatic .augment-icon-img {
-  filter: brightness(1.08) drop-shadow(0 0 5px rgb(196 140 255 / 0.55));
+  filter: brightness(1.06) drop-shadow(0 0 5px rgb(186 150 255 / 0.48));
 }
 
 .augment-icon-fallback {

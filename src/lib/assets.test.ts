@@ -74,6 +74,7 @@ describe('召唤师技能 ID 映射', () => {
     [7, 'SummonerHeal'],
     [11, 'SummonerSmite'],
     [12, 'SummonerTeleport'],
+    [13, 'SummonerMana'],
     [14, 'SummonerDot'],
     [21, 'SummonerBarrier'],
     [32, 'SummonerSnowball'],
@@ -101,6 +102,7 @@ describe('召唤师技能 ID 映射', () => {
     expect(spellIdForKey('SummonerFlash')).toBe(4)
     expect(spellIdForKey('SummonerDot')).toBe(14)
     expect(spellIdForKey('SummonerTeleport')).toBe(12)
+    expect(spellIdForKey('SummonerMana')).toBe(13)
     expect(spellIdForKey('SummonerHeal')).toBe(7)
     expect(spellIdForKey('UnknownSpell')).toBe(0)
   })

@@ -102,7 +102,10 @@ function onImageError() {
 <template>
   <span
     class="rune-icon"
-    :class="[`is-${variant}`, { 'is-active': active, 'is-inactive': !active }]"
+    :class="[
+      `is-${variant}`,
+      { 'is-active': active, 'is-inactive': !active, 'is-compact': size <= 22 },
+    ]"
     :data-path="resolvedPathId"
     :data-rune-id="id"
     :data-variant="variant"
@@ -213,6 +216,18 @@ function onImageError() {
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 0.08),
     0 2px 6px -4px rgb(0 0 0 / 0.5);
+}
+
+/* 18px~22px 小尺寸胶囊图标大幅收紧光晕，避免浅色卡片上糊成一圈荧光光斑 */
+.rune-icon.is-compact {
+  border-width: 1px;
+}
+
+.rune-icon.is-compact.is-active {
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.16),
+    0 0 0 1px color-mix(in srgb, var(--rune-color) 32%, transparent),
+    0 0 5px -2px color-mix(in srgb, var(--rune-color) 45%, transparent);
 }
 
 .rune-icon-img {

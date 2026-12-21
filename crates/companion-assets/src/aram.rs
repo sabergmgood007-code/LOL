@@ -178,7 +178,7 @@ impl AssetManager {
                 let mut result = match main.and_then(|body| build(champion_id, &body)) {
                     Ok(result) => result,
                     Err(err) => {
-                        fallback_records = records.ok();
+                        fallback_records = Some(records);
                         return Err(err);
                     }
                 };
@@ -192,11 +192,16 @@ impl AssetManager {
                 Ok(result)
             })
             .await?;
+        // Older cache entries predate the ranking and option limits.
+        if cache_hit || fallback_records.is_some() {
+            normalize_build_options(&mut result);
+            rank_augments(&mut result.augments);
+        }
         // Cached builds embed a snapshot of the old dictionary.
         if cache_hit {
-            fallback_records = self.build_augments().await.ok();
+            fallback_records = Some(self.build_augments().await);
         }
-        if let Some(records) = fallback_records {
+        if let Some(Ok(records)) = fallback_records {
             let pool = augment_pool(&records);
             let groups = &mut result.augments;
             for stat in groups
@@ -340,20 +345,7 @@ fn parse_champion_build(
 ) -> Result<ChampionBuild> {
     let json: Value = serde_json::from_str(body)?;
     let d = &json["data"];
-    let mut b = build_data(champion_id, d)?;
-    b.rune_options.sort_by(|a, b| {
-        b.pick_rate
-            .total_cmp(&a.pick_rate)
-            .then_with(|| b.win_rate.total_cmp(&a.win_rate))
-    });
-    for options in [
-        &mut b.summoner_spells,
-        &mut b.starter_items,
-        &mut b.boots,
-        &mut b.core_items,
-    ] {
-        options.truncate(4);
-    }
+    let b = build_data(champion_id, d)?;
     Ok(ChampionBuild {
         champion_id,
         mode: mode.into(),
@@ -420,7 +412,7 @@ fn build_data(champion_id: i64, d: &Value) -> Result<AramChampionBuild> {
             })
         })
         .collect();
-    Ok(AramChampionBuild {
+    let mut build = AramChampionBuild {
         champion_id,
         updated_at: now_ms(),
         win_rate: s.win_rate,
@@ -439,7 +431,25 @@ fn build_data(champion_id: i64, d: &Value) -> Result<AramChampionBuild> {
         rune_options,
         augment_stats_source: "none".into(),
         ..Default::default()
-    })
+    };
+    normalize_build_options(&mut build);
+    Ok(build)
+}
+
+fn normalize_build_options(b: &mut AramChampionBuild) {
+    b.rune_options.sort_by(|a, b| {
+        b.pick_rate
+            .total_cmp(&a.pick_rate)
+            .then_with(|| b.win_rate.total_cmp(&a.win_rate))
+    });
+    for options in [
+        &mut b.summoner_spells,
+        &mut b.starter_items,
+        &mut b.boots,
+        &mut b.core_items,
+    ] {
+        options.truncate(4);
+    }
 }
 
 fn parse_balance_map(body: &str) -> Result<AramBalanceMap> {
@@ -657,10 +667,20 @@ fn augment_groups(body: &str, records: &[AugmentRecord]) -> Result<AramAugmentGr
                 in_aram_pool: pool.contains(&a.name) || pool.contains(&pool_key(a)),
             })
         }));
-        target.sort_by(|a, b| b.win_rate.total_cmp(&a.win_rate));
+    }
+    rank_augments(&mut groups);
+    Ok(groups)
+}
+
+fn rank_augments(groups: &mut AramAugmentGroups) {
+    for target in [&mut groups.silver, &mut groups.gold, &mut groups.prismatic] {
+        target.sort_by(|a, b| {
+            (b.play_count >= 100)
+                .cmp(&(a.play_count >= 100))
+                .then_with(|| b.win_rate.total_cmp(&a.win_rate))
+        });
         target.truncate(12);
     }
-    Ok(groups)
 }
 #[cfg(test)]
 mod tests {
@@ -701,11 +721,25 @@ mod tests {
         "skill_masteries":[{"ids":["Q","W","E"],"builds":[{"order":["W","Q","E","Q","Q","R"]}]}],
         "core_items":[{"ids":[3118,3020]}],"summoner_spells":[{"ids":[4,14]}]
         }});
+        let mut data = body["data"].clone();
+        for key in ["summoner_spells", "starter_items", "boots", "core_items"] {
+            data[key] = json!(vec![json!({"ids":[4]}); 15]);
+        }
+        let aram = build_data(103, &data).unwrap();
+        for options in [
+            aram.summoner_spells,
+            aram.starter_items,
+            aram.boots,
+            aram.core_items,
+        ] {
+            assert_eq!(options.len(), 4);
+        }
         let b = parse_champion_build(103, "ranked", "MID", &body.to_string()).unwrap();
         assert_eq!(
             (b.win_rate, b.pick_rate, b.kda, b.tier, b.rank),
             (0.51, 0.1, 2.5, 2, 7)
         );
+        assert_eq!(aram.rune_options, b.rune_options);
         assert_eq!(b.skill_order, ["Q", "W", "E"]);
         assert_eq!(b.skill_level_order, ["W", "Q", "E", "Q", "Q", "R"]);
         assert_eq!(b.core_items[0].ids, [3118, 3020]);
@@ -854,6 +888,27 @@ mod tests {
         assert_eq!(b.augment_stats_source, "none");
     }
     #[test]
+    fn prioritizes_reliable_augments_within_each_rarity() {
+        let records = [1, 2, 3].map(|id| AugmentRecord {
+            id,
+            ..Default::default()
+        });
+        let groups = augment_groups(r#"{"data":{"augment_group":[
+            {"rarity":1,"augments":[{"id":1,"play":2,"win":2},{"id":2,"play":100,"win":51},{"id":3,"play":200,"win":98}]},
+            {"rarity":4,"augments":[{"id":2,"play":99,"win":50},{"id":1,"play":2,"win":2}]}
+        ]}}"#, &records).unwrap();
+        assert_eq!(
+            groups
+                .silver
+                .iter()
+                .map(|s| s.play_count)
+                .collect::<Vec<_>>(),
+            [100, 200, 2]
+        );
+        assert_eq!(groups.gold[0].play_count, 2);
+    }
+
+    #[test]
     fn localized_pool_and_arena_reference() {
         let records=dictionary(r#"[{"id":1,"augmentNameId":"ARAM_Ping","nameTRA":"？？？","augmentSmallIconPath":"/lol-game-data/assets/ASSETS/X.PNG","rarity":"kPrismatic"},{"id":2,"augmentNameId":"PING","nameTRA":"信号"},{"id":3,"augmentNameId":"Other","nameTRA":"其他"},{"id":4,"nameTRA":""}]"#,None,None).unwrap();
         assert_eq!(records.len(), 3);
@@ -889,7 +944,7 @@ mod tests {
         m.storage
             .set_meta_cache(
                 "aram.build.103",
-                r#"{"championId":103,"augments":{"gold":[{"augment":{"id":7}}]}}"#,
+                r#"{"championId":103,"coreItems":[{},{},{},{},{}],"augments":{"gold":[{"augment":{"id":8},"playCount":2,"winRate":1.0},{"augment":{"id":7},"playCount":100,"winRate":0.5}]}}"#,
             )
             .unwrap();
         m.storage
@@ -912,6 +967,7 @@ mod tests {
         assert_eq!(b.balance_patch, list.balance_patch);
         assert_eq!(b.balance, list.champions[0].balance);
         assert_eq!(b.balance.unwrap().dmg_taken, Some(0.9));
+        assert_eq!(b.core_items.len(), 4);
         assert_eq!(b.augments.gold[0].augment.description, "效果");
         assert!(b.augments.gold[0].in_aram_pool);
     }

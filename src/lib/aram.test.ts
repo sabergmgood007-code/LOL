@@ -21,6 +21,7 @@ import {
   runeNameOf,
   runeStyleNameOf,
   searchAugments,
+  sortAramRuneOptions,
   tierLabel,
   type PersonalMatchLike,
 } from '@/lib/aram'
@@ -105,9 +106,80 @@ describe('大乱斗常量与展示辅助', () => {
     expect(aramItemName(3020)).toBe('法师之靴')
     expect(aramItemName(99999)).toContain('99999')
     expect(aramSpellName(4)).toBe('闪现')
+    expect(aramSpellName(13)).toBe('清晰术')
     expect(aramSpellName(32)).toBe('雪球')
     expect(runeNameOf(8229)).toBe('奥术彗星')
     expect(runeStyleNameOf(8200)).toBe('巫术')
+  })
+
+  it('16.24.1 大乱斗常用装备中文名补全', () => {
+    const expected: ReadonlyArray<readonly [number, string]> = [
+      [1028, '红水晶'],
+      [1036, '长剑'],
+      [1038, '暴风之剑'],
+      [1042, '短剑'],
+      [2031, '复用型药水'],
+      [3009, '轻灵之靴'],
+      [3032, '育恩塔尔荒野箭'],
+      [3070, '女神之泪'],
+      [3085, '卢安娜的飓风'],
+      [3100, '巫妖之祸'],
+      [3108, '恶魔法典'],
+      [3112, '守护者法球'],
+      [3114, '禁忌雕像'],
+      [3118, '残疫'],
+      [3133, '考尔菲德的战锤'],
+      [3134, '锯齿短匕'],
+      [3145, '海克斯科技发电机'],
+      [3504, '炽热香炉'],
+      [3802, '遗失的章节'],
+      [3803, '催化神石'],
+      [4646, '风暴狂涌'],
+      [6610, '焚天'],
+      [6617, '月石再生器'],
+      [6673, '不朽盾弓'],
+      [6676, '收集者'],
+    ]
+    for (const [itemId, name] of expected) {
+      expect(aramItemName(itemId)).toBe(name)
+    }
+  })
+})
+
+describe('sortAramRuneOptions 主流符文页排序', () => {
+  const option = (
+    primaryStyleId: number,
+    winRate: number,
+    pickRate: number,
+  ): import('@/types/ipc').AramRuneOption => ({
+    primaryStyleId,
+    subStyleId: 8300,
+    selectedPerkIds: [8229, 8226, 8210, 8237, 8306, 8347, 5008, 5010, 5011],
+    winRate,
+    pickRate,
+    playCount: 1000,
+  })
+
+  it('优先选取率降序：冷门高胜率页不会盖过主流高选取率页', () => {
+    const cold = option(8100, 0.615, 0.012) // 1.2% 选取率、61.5% 胜率
+    const mainstream = option(8200, 0.541, 0.48) // 48% 选取率、54.1% 胜率
+    const second = option(8400, 0.533, 0.21)
+    const sorted = sortAramRuneOptions([cold, mainstream, second])
+    expect(sorted.map((item) => item.primaryStyleId)).toEqual([8200, 8400, 8100])
+    expect(sortAramRuneOptions([cold, mainstream, second], 2).map((item) => item.primaryStyleId)).toEqual([
+      8200, 8400,
+    ])
+  })
+
+  it('选取率相同时按胜率降序，不修改原数组', () => {
+    const lowWin = option(8000, 0.52, 0.3)
+    const highWin = option(8200, 0.57, 0.3)
+    const input = [lowWin, highWin]
+    const sorted = sortAramRuneOptions(input)
+    expect(sorted.map((item) => item.primaryStyleId)).toEqual([8200, 8000])
+    expect(input.map((item) => item.primaryStyleId)).toEqual([8000, 8200])
+    expect(sortAramRuneOptions(input, 0)).toEqual([])
+    expect(sortAramRuneOptions([])).toEqual([])
   })
 })
 
